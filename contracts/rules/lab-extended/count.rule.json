@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "SX-R30",
+  "version": "1.0.0",
+  "severity": "low",
+  "required_sources": [
+    "fixture"
+  ],
+  "required_fields": [],
+  "match": {
+    "count": {
+      "type": "process.start",
+      "where": {
+        "op": "exists",
+        "field": "process.pid"
+      }
+    },
+    "at_least": 3,
+    "group_by": [
+      "agent_id",
+      "boot_id"
+    ],
+    "within_seconds": 12
+  },
+  "attack": []
+}

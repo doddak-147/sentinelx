@@ -1,0 +1,4 @@
+{"type":"process.start","pid":4102,"event_time":"2026-12-07T01:00:00.0000000Z"}
+{"type":"file.create","pid":4102,"event_time":"2026-12-07T01:00:00.1000000Z"}
+{"type":"network.connect","pid":4102,"event_time":"2026-12-07T01:00:00.2000000Z"}
+{"type":"process.exit","pid":4102,"event_time":"2026-12-07T01:00:00.3000000Z"}

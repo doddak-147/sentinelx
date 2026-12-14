@@ -1,0 +1,377 @@
+{
+  "mode": "event-time-replay",
+  "data_class": "synthetic",
+  "as_of_sequence": 15,
+  "rule_pack_sha256": "0ef278abf8da3fb4ea751302e325d744fb40bae2e2a338f397d9fa63934765a4",
+  "rules": [
+    {
+      "id": "SX-R09",
+      "version": "0.1.0",
+      "status": "matched",
+      "matches": 2,
+      "unknown_events": 1,
+      "missing_sources": []
+    },
+    {
+      "id": "SX-R21",
+      "version": "1.0.0",
+      "status": "matched",
+      "matches": 4,
+      "unknown_events": 1,
+      "missing_sources": []
+    },
+    {
+      "id": "SX-R22",
+      "version": "1.0.0",
+      "status": "insufficient-coverage",
+      "matches": 0,
+      "unknown_events": 0,
+      "missing_sources": [
+        "sysmon"
+      ]
+    }
+  ],
+  "alerts": [
+    {
+      "id": "8f70c51769be0c87cf1818d777e7425683d79e196b1faa87fd60681bcbb1d7a4",
+      "rule": "SX-R09",
+      "version": "0.1.0",
+      "severity": "medium",
+      "attack": [],
+      "evidence": [
+        {
+          "sequence": 1,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1",
+          "event_type": "process.start",
+          "event_time": "2026-12-07T02:00:00.0000000Z",
+          "process_id": "process:08c452af55854a4d98bfae7bf0f99d749c2b75bdd6a15e5d2ac48432ff0407b4",
+          "process_confidence": "confirmed",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1"
+        },
+        {
+          "sequence": 3,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/3",
+          "event_type": "file.create",
+          "event_time": "2026-12-07T02:00:01.0000000Z",
+          "process_id": "process:08c452af55854a4d98bfae7bf0f99d749c2b75bdd6a15e5d2ac48432ff0407b4",
+          "process_confidence": "confirmed",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1"
+        },
+        {
+          "sequence": 2,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/2",
+          "event_type": "network.connect",
+          "event_time": "2026-12-07T02:00:02.0000000Z",
+          "process_id": "process:08c452af55854a4d98bfae7bf0f99d749c2b75bdd6a15e5d2ac48432ff0407b4",
+          "process_confidence": "confirmed",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1"
+        }
+      ]
+    },
+    {
+      "id": "09365b2bd492e813a75fb062eae795df99f62041772769efef23e37a721521d4",
+      "rule": "SX-R09",
+      "version": "0.1.0",
+      "severity": "medium",
+      "attack": [],
+      "evidence": [
+        {
+          "sequence": 10,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10",
+          "event_type": "process.start",
+          "event_time": "2026-12-07T02:00:10.0000000Z",
+          "process_id": "process:181eacd6322166d78ffa7afe099a1c2dc3b72fe8fe086ec9488b367eabb11e73",
+          "process_confidence": "confirmed",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10"
+        },
+        {
+          "sequence": 11,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/11",
+          "event_type": "file.create",
+          "event_time": "2026-12-07T02:00:11.0000000Z",
+          "process_id": "process:181eacd6322166d78ffa7afe099a1c2dc3b72fe8fe086ec9488b367eabb11e73",
+          "process_confidence": "inferred",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10"
+        },
+        {
+          "sequence": 12,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/12",
+          "event_type": "network.connect",
+          "event_time": "2026-12-07T02:02:10.0000000Z",
+          "process_id": "process:181eacd6322166d78ffa7afe099a1c2dc3b72fe8fe086ec9488b367eabb11e73",
+          "process_confidence": "inferred",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10"
+        }
+      ]
+    },
+    {
+      "id": "379fbd6d6aff4e442fc0fd7a8e4464429020c68b45e943a3bc6d5ed0f9128dbc",
+      "rule": "SX-R21",
+      "version": "1.0.0",
+      "severity": "low",
+      "attack": [],
+      "evidence": [
+        {
+          "sequence": 2,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/2",
+          "event_type": "network.connect",
+          "event_time": "2026-12-07T02:00:02.0000000Z",
+          "process_id": "process:08c452af55854a4d98bfae7bf0f99d749c2b75bdd6a15e5d2ac48432ff0407b4",
+          "process_confidence": "confirmed",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1"
+        }
+      ]
+    },
+    {
+      "id": "34205a26f2d8967ecb0b9d57ee789a468cb95b2d5bacd96880cd3617d39a9db0",
+      "rule": "SX-R21",
+      "version": "1.0.0",
+      "severity": "low",
+      "attack": [],
+      "evidence": [
+        {
+          "sequence": 9,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/9",
+          "event_type": "network.connect",
+          "event_time": "2026-12-07T02:00:08.0000000Z",
+          "process_id": "process:d3bf6a2eaa86f2bc9b368dfea5f92ef637183535f32bb4fc1904c2afa7b96434",
+          "process_confidence": "inferred",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/7"
+        }
+      ]
+    },
+    {
+      "id": "20cbea033f45bf4c4dadb97c442752b340564bf2222f9c69ebb2b410ad8b3e7e",
+      "rule": "SX-R21",
+      "version": "1.0.0",
+      "severity": "low",
+      "attack": [],
+      "evidence": [
+        {
+          "sequence": 15,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/15",
+          "event_type": "network.connect",
+          "event_time": "2026-12-07T02:02:00.0000001Z",
+          "process_id": "process:1f693816f2a2b12f4452a65433e8d6d5b043d008d27070a40d69bef34832844e",
+          "process_confidence": "inferred",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/13"
+        }
+      ]
+    },
+    {
+      "id": "439c3a4a879cbc67b1ce183077269087428e775608163272c3c4030de9842639",
+      "rule": "SX-R21",
+      "version": "1.0.0",
+      "severity": "low",
+      "attack": [],
+      "evidence": [
+        {
+          "sequence": 12,
+          "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/12",
+          "event_type": "network.connect",
+          "event_time": "2026-12-07T02:02:10.0000000Z",
+          "process_id": "process:181eacd6322166d78ffa7afe099a1c2dc3b72fe8fe086ec9488b367eabb11e73",
+          "process_confidence": "inferred",
+          "process_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10"
+        }
+      ]
+    }
+  ],
+  "graph": {
+    "as_of_sequence": 15,
+    "nodes": [
+      {
+        "id": "file:1550f51b0b2ad0efd4c95deee4d4279fb8f5469ca37d77c142abc687d4a33b4c",
+        "type": "file",
+        "label": "fixture-3",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e"
+      },
+      {
+        "id": "file:78857309e1bcff7da5c551d3014c42575b5b32e515628635a58d37f5ac0db020",
+        "type": "file",
+        "label": "fixture-8",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e"
+      },
+      {
+        "id": "file:9927e65d72fb571c325092c822c44dde7e52bcd02ba3f0c45a69c2fcf739f374",
+        "type": "file",
+        "label": "fixture-5",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e"
+      },
+      {
+        "id": "file:aa21fee574095dbd47e99980b6c0dd525ec116cc7d569f24a9c99a0822688763",
+        "type": "file",
+        "label": "fixture-14",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e"
+      },
+      {
+        "id": "file:b7fa9aa2c6995dc43dfab9c260aceb95115a1e2d53d07e64d7c4c7de245b7341",
+        "type": "file",
+        "label": "fixture-11",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e"
+      },
+      {
+        "id": "network:9330e671946dd5707cf70f5abda5b6ad7b554b10cdc02321d85015f9dd0ae4ca",
+        "type": "network-scope",
+        "label": "lab-sink tcp/8080"
+      },
+      {
+        "id": "process:08c452af55854a4d98bfae7bf0f99d749c2b75bdd6a15e5d2ac48432ff0407b4",
+        "type": "process",
+        "label": "SentinelX.Fixture.exe",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e",
+        "pid": 700,
+        "created_at": "2026-12-07T02:00:00.0000000Z",
+        "start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1",
+        "identity_conflict": false
+      },
+      {
+        "id": "process:181eacd6322166d78ffa7afe099a1c2dc3b72fe8fe086ec9488b367eabb11e73",
+        "type": "process",
+        "label": "SentinelX.Fixture.exe",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e",
+        "pid": 704,
+        "created_at": "2026-12-07T02:00:10.0000000Z",
+        "start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10",
+        "identity_conflict": false
+      },
+      {
+        "id": "process:1f693816f2a2b12f4452a65433e8d6d5b043d008d27070a40d69bef34832844e",
+        "type": "process",
+        "label": "SentinelX.Fixture.exe",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e",
+        "pid": 705,
+        "created_at": "2026-12-07T02:00:00.0000000Z",
+        "start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/13",
+        "identity_conflict": false
+      },
+      {
+        "id": "process:c70891a3f6be4acd24d9e9270a905c1928d12acb8ed7b07499f7f041ff67a5e3",
+        "type": "process",
+        "label": "SentinelX.Fixture.exe",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e",
+        "pid": 701,
+        "created_at": "2026-12-07T02:00:03.0000000Z",
+        "start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/4",
+        "identity_conflict": false
+      },
+      {
+        "id": "process:d3bf6a2eaa86f2bc9b368dfea5f92ef637183535f32bb4fc1904c2afa7b96434",
+        "type": "process",
+        "label": "SentinelX.Fixture.exe",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e",
+        "pid": 703,
+        "created_at": "2026-12-07T02:00:06.0000000Z",
+        "start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/7",
+        "identity_conflict": false
+      }
+    ],
+    "edges": [
+      {
+        "sequence": 2,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/2",
+        "type": "connected-to",
+        "actor_id": "process:08c452af55854a4d98bfae7bf0f99d749c2b75bdd6a15e5d2ac48432ff0407b4",
+        "target_id": "network:9330e671946dd5707cf70f5abda5b6ad7b554b10cdc02321d85015f9dd0ae4ca",
+        "confidence": "confirmed",
+        "reason": "matched-creation-time",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1"
+      },
+      {
+        "sequence": 3,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/3",
+        "type": "created",
+        "actor_id": "process:08c452af55854a4d98bfae7bf0f99d749c2b75bdd6a15e5d2ac48432ff0407b4",
+        "target_id": "file:1550f51b0b2ad0efd4c95deee4d4279fb8f5469ca37d77c142abc687d4a33b4c",
+        "confidence": "confirmed",
+        "reason": "matched-creation-time",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/1"
+      },
+      {
+        "sequence": 5,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/5",
+        "type": "created",
+        "actor_id": "process:c70891a3f6be4acd24d9e9270a905c1928d12acb8ed7b07499f7f041ff67a5e3",
+        "target_id": "file:9927e65d72fb571c325092c822c44dde7e52bcd02ba3f0c45a69c2fcf739f374",
+        "confidence": "inferred",
+        "reason": "single-observed-lifetime",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/4"
+      },
+      {
+        "sequence": 8,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/8",
+        "type": "created",
+        "actor_id": "process:d3bf6a2eaa86f2bc9b368dfea5f92ef637183535f32bb4fc1904c2afa7b96434",
+        "target_id": "file:78857309e1bcff7da5c551d3014c42575b5b32e515628635a58d37f5ac0db020",
+        "confidence": "inferred",
+        "reason": "single-observed-lifetime",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/7"
+      },
+      {
+        "sequence": 9,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/9",
+        "type": "connected-to",
+        "actor_id": "process:d3bf6a2eaa86f2bc9b368dfea5f92ef637183535f32bb4fc1904c2afa7b96434",
+        "target_id": "network:9330e671946dd5707cf70f5abda5b6ad7b554b10cdc02321d85015f9dd0ae4ca",
+        "confidence": "inferred",
+        "reason": "single-observed-lifetime",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/7"
+      },
+      {
+        "sequence": 11,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/11",
+        "type": "created",
+        "actor_id": "process:181eacd6322166d78ffa7afe099a1c2dc3b72fe8fe086ec9488b367eabb11e73",
+        "target_id": "file:b7fa9aa2c6995dc43dfab9c260aceb95115a1e2d53d07e64d7c4c7de245b7341",
+        "confidence": "inferred",
+        "reason": "single-observed-lifetime",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10"
+      },
+      {
+        "sequence": 12,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/12",
+        "type": "connected-to",
+        "actor_id": "process:181eacd6322166d78ffa7afe099a1c2dc3b72fe8fe086ec9488b367eabb11e73",
+        "target_id": "network:9330e671946dd5707cf70f5abda5b6ad7b554b10cdc02321d85015f9dd0ae4ca",
+        "confidence": "inferred",
+        "reason": "single-observed-lifetime",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/10"
+      },
+      {
+        "sequence": 14,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/14",
+        "type": "created",
+        "actor_id": "process:1f693816f2a2b12f4452a65433e8d6d5b043d008d27070a40d69bef34832844e",
+        "target_id": "file:aa21fee574095dbd47e99980b6c0dd525ec116cc7d569f24a9c99a0822688763",
+        "confidence": "inferred",
+        "reason": "single-observed-lifetime",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/13"
+      },
+      {
+        "sequence": 15,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/15",
+        "type": "connected-to",
+        "actor_id": "process:1f693816f2a2b12f4452a65433e8d6d5b043d008d27070a40d69bef34832844e",
+        "target_id": "network:9330e671946dd5707cf70f5abda5b6ad7b554b10cdc02321d85015f9dd0ae4ca",
+        "confidence": "inferred",
+        "reason": "single-observed-lifetime",
+        "actor_start_event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/13"
+      }
+    ],
+    "unresolved": [
+      {
+        "sequence": 6,
+        "event_id": "da3da453-4266-405a-8329-ce49e4950f2c/04980f06-c1d2-401c-8a6e-fc7d18cc5840/6",
+        "type": "connected-to",
+        "boot_id": "b7b051e7-b963-469b-bdc4-96f3ea09500e",
+        "candidate_pid": 702,
+        "reason": "no-active-lifetime",
+        "candidate_count": 0
+      }
+    ],
+    "omitted_nodes": 0,
+    "omitted_edges": 0,
+    "omitted_unresolved": 0,
+    "data_class": "synthetic"
+  }
+}

@@ -1,0 +1,15 @@
+{"type":"process.start","pid":700,"event_time":"2026-12-07T02:00:00.0000000Z","image_origin":"user-writable"}
+{"type":"network.connect","pid":700,"event_time":"2026-12-07T02:00:02.0000000Z","created_at":"2026-12-07T02:00:00.0000000Z"}
+{"type":"file.create","pid":700,"event_time":"2026-12-07T02:00:01.0000000Z","created_at":"2026-12-07T02:00:00.0000000Z"}
+{"type":"process.start","pid":701,"event_time":"2026-12-07T02:00:03.0000000Z","image_origin":"user-writable"}
+{"type":"file.create","pid":701,"event_time":"2026-12-07T02:00:04.0000000Z"}
+{"type":"network.connect","pid":702,"event_time":"2026-12-07T02:00:05.0000000Z"}
+{"type":"process.start","pid":703,"event_time":"2026-12-07T02:00:06.0000000Z"}
+{"type":"file.create","pid":703,"event_time":"2026-12-07T02:00:07.0000000Z"}
+{"type":"network.connect","pid":703,"event_time":"2026-12-07T02:00:08.0000000Z"}
+{"type":"process.start","pid":704,"event_time":"2026-12-07T02:00:10.0000000Z","image_origin":"user-writable"}
+{"type":"file.create","pid":704,"event_time":"2026-12-07T02:00:11.0000000Z"}
+{"type":"network.connect","pid":704,"event_time":"2026-12-07T02:02:10.0000000Z"}
+{"type":"process.start","pid":705,"event_time":"2026-12-07T02:00:00.0000000Z","image_origin":"user-writable"}
+{"type":"file.create","pid":705,"event_time":"2026-12-07T02:00:01.0000000Z"}
+{"type":"network.connect","pid":705,"event_time":"2026-12-07T02:02:00.0000001Z"}

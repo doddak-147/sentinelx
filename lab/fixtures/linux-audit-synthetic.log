@@ -1,0 +1,9 @@
+node=lab type=SYSCALL msg=audit(1796608800.001:1): arch=c000003e syscall=59 success=yes pid=421 ppid=87 key="sentinelx-fixture-exec"
+node=lab type=SYSCALL msg=audit(1796608800.002:2): arch=c000003e syscall=257 success=yes pid=421 ppid=87 key="sentinelx-fixture-files"
+node=lab type=EXECVE msg=audit(1796608800.001:1): argc=2 a0="fixture" a1="fixture-secret key=ignored"
+node=lab type=PATH msg=audit(1796608800.002:2): item=0 name="/home/fixture-user/probe.txt" nametype=CREATE
+node=lab type=EOE msg=audit(1796608800.001:1):
+node=lab type=EOE msg=audit(1796608800.002:2):
+node=lab type=SYSCALL msg=audit(1796608800.003:3): arch=c000003e syscall=59 success=yes pid=423 ppid=87 key="sentinelx-fixture-exec"
+node=lab type=SYSCALL msg=audit(1796608800.004:4): arch=40000003 syscall=11 success=yes pid=424 ppid=87 key="sentinelx-fixture-exec"
+node=lab type=EOE msg=audit(1796608800.004:4):

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../shared/SentinelX.LabTransport/SentinelX.LabTransport.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="[10.0.15]" />
+    <PackageReference Include="JsonSchema.Net" Version="[9.7.1]" />
+    <PackageReference Include="NATS.Net" Version="[3.4.1]" />
+    <PackageReference Include="Npgsql" Version="[10.0.4]" />
+    <EmbeddedResource Include="../../../contracts/events/envelope.v1.schema.json" LogicalName="SentinelX.EventEnvelope.v1" />
+    <EmbeddedResource Include="../../../contracts/rules/rule.v1.schema.json" LogicalName="SentinelX.Rule.v1" />
+    <EmbeddedResource Include="../../../contracts/evidence/manifest.v1.schema.json" LogicalName="SentinelX.Evidence.v1" />
+    <EmbeddedResource Include="../../../contracts/evidence/manifest.v2.schema.json" LogicalName="SentinelX.Evidence.v2" />
+  </ItemGroup>
+</Project>

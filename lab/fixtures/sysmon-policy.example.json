@@ -1,0 +1,7 @@
+{
+  "fixture_image": "C:\\SentinelXLab\\bin\\SentinelX.Fixture.exe",
+  "fixture_file_root": "C:\\SentinelXLab\\FixtureData",
+  "sink_port": 18080,
+  "boot_id": "00000000-0000-4000-8000-000000000001",
+  "classify_fixture_as_user_writable": true
+}

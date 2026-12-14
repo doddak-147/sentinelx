@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sentinelx:contract:event:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event_id", "workspace_id", "agent_id", "stream_id", "agent_seq", "boot_id", "event_time", "observed_at", "source", "type", "quality", "data_class", "collection_policy_version", "payload", "previous_hash", "record_hash"],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "time": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{7}Z$" },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "minLength": 64, "maxLength": 64 },
+    "seq": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+    "health": { "enum": ["available", "permission-denied", "unsupported", "source-gap", "stale", "unavailable"] }
+  },
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event_id": { "type": "string", "minLength": 75, "maxLength": 94 },
+    "workspace_id": { "$ref": "#/$defs/id" },
+    "agent_id": { "$ref": "#/$defs/id" },
+    "stream_id": { "$ref": "#/$defs/id" },
+    "agent_seq": { "$ref": "#/$defs/seq", "not": { "const": "0" } },
+    "boot_id": { "$ref": "#/$defs/id" },
+    "event_time": { "$ref": "#/$defs/time" },
+    "observed_at": { "$ref": "#/$defs/time" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "provider", "event_code", "event_version"],
+      "properties": {
+        "kind": { "enum": ["etw", "sysmon", "event-log", "integrity", "agent-health", "auditd", "ebpf", "fixture"] },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "channel": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "event_code": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "event_version": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "channel_epoch": { "$ref": "#/$defs/id" },
+        "record_id": { "$ref": "#/$defs/seq" },
+        "capture_mode": { "enum": ["sysmon-xml-fixture", "sysmon-evtx", "sysmon-channel"] }
+      }
+    },
+    "type": { "enum": ["process.start", "process.exit", "file.create", "file.modify", "network.connect", "registry.change", "source.health"] },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid"],
+      "properties": {
+        "entity_id": { "$ref": "#/$defs/id" },
+        "parent_entity_id": { "$ref": "#/$defs/id" },
+        "pid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "parent_pid": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "parent_created_at": { "$ref": "#/$defs/time" },
+        "created_at": { "$ref": "#/$defs/time" },
+        "source_guid": { "$ref": "#/$defs/id" },
+        "parent_source_guid": { "$ref": "#/$defs/id" },
+        "image_basename": { "type": "string", "pattern": "^[^/\\\\:\\u0000-\\u001f]+$", "maxLength": 260 }
+      },
+      "dependentRequired": { "parent_created_at": ["parent_pid"], "parent_source_guid": ["parent_pid"] }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity", "loss", "clock"],
+      "properties": {
+        "identity": { "enum": ["source-confirmed", "inferred", "unknown"] },
+        "loss": { "enum": ["none-observed", "observed", "unknown"] },
+        "clock": { "enum": ["trusted", "estimated", "uncertain"] }
+      }
+    },
+    "data_class": { "enum": ["synthetic", "evtx-replay", "vm-observed", "approved-device"] },
+    "collection_policy_version": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,80}$" },
+    "payload": { "type": "object" },
+    "previous_hash": { "$ref": "#/$defs/sha256" },
+    "record_hash": { "$ref": "#/$defs/sha256" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "source": { "properties": { "kind": { "enum": ["sysmon", "event-log"] } } } } },
+      "then": { "properties": { "source": { "required": ["channel", "channel_epoch", "record_id"] } } }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["process.start", "process.exit"] } } },
+      "then": {
+        "required": ["process"],
+        "properties": { "payload": { "additionalProperties": false, "properties": {
+          "image_origin": { "enum": ["system", "program-files", "user-writable", "approved-lab", "unknown"] },
+          "image_sha256": { "$ref": "#/$defs/sha256" }
+        } } }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["file.create", "file.modify"] } } },
+      "then": { "properties": { "payload": {
+        "additionalProperties": false, "required": ["scope", "file_id"],
+        "properties": {
+          "scope": { "enum": ["approved-lab", "approved-baseline"] },
+          "file_id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+          "sha256": { "$ref": "#/$defs/sha256" }
+        }
+      } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "network.connect" } } },
+      "then": { "properties": { "payload": {
+        "additionalProperties": false, "required": ["scope", "transport"],
+        "properties": {
+          "scope": { "enum": ["lab-sink", "loopback", "approved", "unknown"] },
+          "transport": { "enum": ["tcp", "udp", "unknown"] },
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        }
+      } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "registry.change" } } },
+      "then": { "properties": { "payload": {
+        "additionalProperties": false, "required": ["target_class", "operation"],
+        "properties": {
+          "target_class": { "enum": ["autorun", "approved-setting", "lab-fixture"] },
+          "operation": { "enum": ["create", "set", "rename", "delete"] },
+          "value_sha256": { "$ref": "#/$defs/sha256" }
+        }
+      } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "source.health" } } },
+      "then": { "properties": { "payload": {
+        "additionalProperties": false, "required": ["status"],
+        "properties": {
+          "status": { "$ref": "#/$defs/health" },
+          "reason": { "enum": ["read-ok", "bookmark-lost", "operator-resume", "channel-access", "channel-missing", "read-failed", "event-shape", "boot-unconfirmed"] },
+          "previous_epoch": { "$ref": "#/$defs/id" },
+          "previous_record_id": { "$ref": "#/$defs/seq" },
+          "gap_sequence": { "$ref": "#/$defs/seq" },
+          "source_losses": { "$ref": "#/$defs/seq" },
+          "callback_drops": { "$ref": "#/$defs/seq" }
+        }
+      } } }
+    }
+  ]
+}

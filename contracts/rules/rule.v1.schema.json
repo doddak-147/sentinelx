@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sentinelx:contract:rule:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "version", "severity", "required_sources", "required_fields", "match", "attack"],
+  "$defs": {
+    "type": { "enum": ["process.start", "process.exit", "file.create", "file.modify", "registry.change", "network.connect", "source.health"] },
+    "field": {
+      "enum": ["agent_id", "boot_id", "process.entity_id", "process.pid", "process.image_basename", "event_time", "payload.image_origin", "payload.scope", "payload.target_class", "payload.operation", "payload.status", "payload.port"]
+    },
+    "scalar": {
+      "anyOf": [
+        { "type": "string", "maxLength": 256 },
+        { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+      ]
+    },
+    "predicate": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["op", "field", "value"],
+          "properties": { "op": { "const": "eq" }, "field": { "$ref": "#/$defs/field" }, "value": { "$ref": "#/$defs/scalar" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["op", "field", "values"],
+          "properties": { "op": { "const": "in" }, "field": { "$ref": "#/$defs/field" },
+            "values": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/scalar" } } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["op", "field"],
+          "properties": { "op": { "const": "exists" }, "field": { "$ref": "#/$defs/field" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["op", "conditions"],
+          "properties": { "op": { "enum": ["all", "any", "not"] },
+            "conditions": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/predicate" } } },
+          "if": { "properties": { "op": { "const": "not" } } },
+          "then": { "properties": { "conditions": { "maxItems": 1 } } }
+        }
+      ]
+    },
+    "selection": {
+      "type": "object", "additionalProperties": false, "required": ["type", "where"],
+      "properties": { "type": { "$ref": "#/$defs/type" }, "where": { "$ref": "#/$defs/predicate" } }
+    }
+  },
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^SX-R[0-9]{2}$" },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "maxLength": 32 },
+    "severity": { "enum": ["low", "medium", "high"] },
+    "required_sources": { "type": "array", "uniqueItems": true, "minItems": 1, "maxItems": 8,
+      "items": { "enum": ["etw", "sysmon", "event-log", "integrity", "agent-health", "auditd", "ebpf", "fixture"] } },
+    "required_fields": { "type": "array", "uniqueItems": true, "maxItems": 12, "items": { "$ref": "#/$defs/field" } },
+    "match": {
+      "oneOf": [
+        { "$ref": "#/$defs/selection" },
+        {
+          "type": "object", "additionalProperties": false, "required": ["count", "at_least", "group_by", "within_seconds"],
+          "properties": {
+            "count": { "$ref": "#/$defs/selection" },
+            "at_least": { "type": "integer", "minimum": 2, "maximum": 32 },
+            "distinct_by": { "enum": ["process.pid", "process.entity_id", "process.image_basename", "payload.port", "payload.scope"] },
+            "group_by": { "type": "array", "uniqueItems": true, "minItems": 2, "maxItems": 3,
+              "items": { "enum": ["agent_id", "boot_id", "process.entity_id"] } },
+            "within_seconds": { "type": "integer", "minimum": 1, "maximum": 600 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["event", "ancestor", "max_depth"],
+          "properties": {
+            "event": { "$ref": "#/$defs/selection" },
+            "ancestor": { "$ref": "#/$defs/predicate" },
+            "max_depth": { "type": "integer", "minimum": 1, "maximum": 8 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["sequence", "group_by", "within_seconds"],
+          "properties": {
+            "sequence": { "type": "array", "minItems": 2, "maxItems": 5, "items": { "$ref": "#/$defs/selection" } },
+            "group_by": { "type": "array", "uniqueItems": true, "minItems": 2, "maxItems": 3,
+              "items": { "enum": ["agent_id", "boot_id", "process.entity_id"] } },
+            "within_seconds": { "type": "integer", "minimum": 1, "maximum": 600 }
+          }
+        }
+      ]
+    },
+    "attack": {
+      "type": "array", "maxItems": 8, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["technique_id", "technique_version", "coverage"],
+        "properties": {
+          "technique_id": { "type": "string", "pattern": "^T[0-9]{4}(\\.[0-9]{3})?$" },
+          "technique_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$", "maxLength": 20 },
+          "coverage": { "const": "partial" }
+        }
+      }
+    }
+  }
+}

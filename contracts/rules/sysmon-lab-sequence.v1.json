@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "SX-R09",
+  "version": "0.2.0",
+  "severity": "medium",
+  "required_sources": ["sysmon"],
+  "required_fields": ["event_time", "process.entity_id"],
+  "match": {
+    "sequence": [
+      {
+        "type": "process.start",
+        "where": { "op": "eq", "field": "payload.image_origin", "value": "user-writable" }
+      },
+      {
+        "type": "file.create",
+        "where": { "op": "eq", "field": "payload.scope", "value": "approved-lab" }
+      },
+      {
+        "type": "network.connect",
+        "where": { "op": "eq", "field": "payload.scope", "value": "lab-sink" }
+      }
+    ],
+    "group_by": ["agent_id", "boot_id", "process.entity_id"],
+    "within_seconds": 120
+  },
+  "attack": []
+}

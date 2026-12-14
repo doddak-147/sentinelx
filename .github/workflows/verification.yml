@@ -1,0 +1,115 @@
+name: SentinelX verification
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_outage:
+        description: Run the ten-minute offline capture and recovery test
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.14.4"
+      - name: Build and verify local contracts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($project in @(
+            'tools/phase1/dotnet/Phase1.csproj',
+            'tools/sysmon-lab/SentinelX.SysmonFixture.csproj',
+            'src/windows/SentinelX.Agent.Cli/SentinelX.Agent.Cli.csproj',
+            'src/server/SentinelX.LabReceiver/SentinelX.LabReceiver.csproj'
+          )) {
+            dotnet restore $project --locked-mode
+            dotnet build $project -c Release --no-restore
+          }
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo build --locked --release --manifest-path tools/phase1/rust/Cargo.toml
+          cargo test --locked --release --manifest-path tools/phase1/rust/Cargo.toml --bin sentinelx-audit-replay
+          python -m pip install -r tools/phase1/requirements.txt -r tests/integration/requirements-jetstream.txt
+          $dotnet = (Get-Command dotnet).Source
+          $agent = 'src/windows/SentinelX.Agent.Cli/bin/Release/net10.0-windows/SentinelX.Agent.Cli.dll'
+          $receiver = 'src/server/SentinelX.LabReceiver/bin/Release/net10.0/SentinelX.LabReceiver.dll'
+          python tools/phase1/check_contracts.py --dotnet $dotnet --assembly tools/phase1/dotnet/bin/Release/net10.0/Phase1.dll --rust tools/phase1/rust/target/release/sentinelx-phase1-vectors.exe
+          python tests/integration/check_replay_spool.py $dotnet $agent
+          python tests/integration/check_lab_transport.py $dotnet $agent $receiver
+          python tests/integration/check_file_integrity.py $dotnet $agent
+          python tests/integration/check_sysmon_capture.py $dotnet $agent
+      - name: Verify restart recovery and manual pipeline suite
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stage = Join-Path $env:RUNNER_TEMP 'sentinelx-dependencies'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          $pg = Join-Path $stage 'postgres.zip'
+          $nats = Join-Path $stage 'nats.zip'
+          curl.exe --fail --silent --show-error --location 'https://get.enterprisedb.com/postgresql/postgresql-17.12-3-windows-x64-binaries.zip' --output $pg
+          curl.exe --fail --silent --show-error --location 'https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-windows-amd64.zip' --output $nats
+          if ((Get-FileHash $pg -Algorithm SHA256).Hash -ne '6ae2465747d38647b156ad2465b16a3e463e88e4b22bd8e154333144c7b04ef4') { throw 'PostgreSQL archive digest mismatch' }
+          if ((Get-FileHash $nats -Algorithm SHA256).Hash -ne 'b202c46689a56b17e88939b6c53a25294021b000b9c7225209bcb1bbda347bad') { throw 'NATS archive digest mismatch' }
+          tar.exe -xf $pg -C $stage
+          tar.exe -xf $nats -C $stage
+          $natsExe = (Get-ChildItem $stage -Recurse -Filter nats-server.exe | Select-Object -First 1).FullName
+          $pgBin = Join-Path $stage 'pgsql/bin'
+          $dotnet = (Get-Command dotnet).Source
+          $agent = 'src/windows/SentinelX.Agent.Cli/bin/Release/net10.0-windows/SentinelX.Agent.Cli.dll'
+          $receiver = 'src/server/SentinelX.LabReceiver/bin/Release/net10.0/SentinelX.LabReceiver.dll'
+          python tests/integration/check_receipt_restart.py $dotnet $agent $receiver $natsExe $pgBin
+          python tests/integration/check_broker_trim.py $dotnet $agent $receiver $natsExe $pgBin
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { return }
+          python tests/integration/check_jetstream_ingest.py $dotnet $agent $receiver $natsExe $pgBin
+          python tests/integration/check_commit_receipts.py $dotnet $agent $receiver $natsExe $pgBin
+          $outageOptions = @()
+          if ('${{ inputs.full_outage }}' -eq 'true') { $outageOptions += '--full' }
+          python tests/integration/check_outage_recovery.py $dotnet $agent $receiver $natsExe $pgBin @outageOptions
+          python tests/integration/check_fleet.py $dotnet $agent $receiver $natsExe $pgBin
+          python tests/integration/check_backpressure.py $dotnet $agent $receiver $natsExe $pgBin
+          python tests/integration/check_process_graph.py $dotnet $agent $receiver $natsExe $pgBin
+          python tests/integration/check_detection_evidence.py $dotnet $agent $receiver $natsExe $pgBin tools/phase1/rust/target/release/sentinelx-verify.exe
+          python tests/integration/check_backup_restore.py $dotnet $agent $receiver $natsExe $pgBin tools/phase1/rust/target/release/sentinelx-verify.exe
+          python tests/integration/check_sysmon_capture.py $dotnet $agent --pipeline $receiver $natsExe $pgBin tools/phase1/rust/target/release/sentinelx-verify.exe
+          python tests/integration/check_live_correlation.py $dotnet $agent $receiver $natsExe $pgBin
+          python tests/integration/check_live_windows.py $dotnet $agent $receiver $natsExe $pgBin
+
+  console:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/console
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24.15.0"
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+
+  linux-replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo test --locked --release --manifest-path tools/phase1/rust/Cargo.toml --bin sentinelx-audit-replay
