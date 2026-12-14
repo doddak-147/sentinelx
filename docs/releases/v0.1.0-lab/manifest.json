@@ -1,0 +1,39 @@
+{
+  "release": "v0.1.0-lab",
+  "date_kst": "2026-12-15",
+  "source_commit": "e878b30c14ba4accb3a802c492af1c663f2f8237",
+  "source_tree": "50480c753a464e3c90d7588fb0516cb6da19ffbf",
+  "scope": "synthetic local Windows host and loopback services",
+  "tool_versions": {
+    "dotnet_sdk": "10.0.404",
+    "rust": "1.100.1",
+    "node": "24.15.0",
+    "python": "3.14.4",
+    "nats_server": "2.15.3",
+    "postgresql": "17.12",
+    "syft": "1.57.2"
+  },
+  "syft_windows_amd64_zip_sha256": "0a10e03ffd124c304fd7e7491262dba2e5f68eb12378b106d7525146675b2e3a",
+  "verification": {
+    "local_fixture_suite": "passed",
+    "contract_checks": 43,
+    "browser_tests_passed": 3,
+    "independent_database_and_broker_probes": "passed",
+    "restored_event_count": 15,
+    "restore_verified_seconds": 12.175,
+    "cutover_replayed_events": 3,
+    "r09_2000_rate_and_latency": "missed",
+    "mixed_2000_rate_and_latency": "missed",
+    "mixed_final_accuracy": "exact"
+  },
+  "regression_build_sha256": {
+    "SentinelX.Agent.Cli.dll": "d0515fc9c0df51af19e5b96896f890c1dfce53fd03285d045007ba7292b09a57",
+    "SentinelX.LabReceiver.dll": "36108041d50cbe67c0b16481a5cabf16f5c9bd9ca7f9db45dcede8e97a0bcb05"
+  },
+  "artifact_sha256": {
+    "mixed-2000.json": "81492b3219e7fe7dc771eff6692e833ab993dd37a1cb5c3c430633599fbbd37c",
+    "mixed-smoke.json": "f98ec8ccc5e57b187988e0a2f603a42f9d73e5eda3a136646c9ca551541c82e5",
+    "r09-2000.json": "9560e8131109860b3de405ce355e4cce2025a2d5b471b6713860ce55f7bacfc1",
+    "sentinelx.cdx.json": "45c1ce89c305e4276f5a45babee765d156eb6572db2f6e62efe6733775685a56"
+  }
+}

@@ -4,6 +4,8 @@ Windows와 Linux의 OS 보안 이벤트를 수집해 규칙과 관계로 분석�
 
 현재 Windows에서 합성 이벤트를 재생하고 SQLite에 암호화해 보관할 수 있다. 이벤트와 북마크를 같은 트랜잭션에 저장해 중단 뒤 이어서 처리한다. 로컬 mTLS 수신은 SQLite 모드와 JetStream 모드를 제공한다. JetStream 모드에서 에이전트는 PostgreSQL 커밋을 확인할 때까지 암호화 본문을 보관한다. 등록된 이벤트는 수집 순번 기준의 프로세스 관계로 조회할 수 있다. [전송과 커밋 확인](docs/validation/phase-3-ingest.md)
 
+로컬 릴리스 기준점에서 검증한 소스 커밋, 성능 보고서, SBOM과 재현 명령을 확인할 수 있다. [v0.1.0-lab 증적](docs/releases/v0.1.0-lab/README.md)
+
 ## 관제 화면 열기
 
 Node.js 24 환경에서 실행한다. 브라우저가 보여주는 기본 기록은 실제 로컬 통합 검증에서 생성한 합성 보고서다.
