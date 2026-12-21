@@ -66,6 +66,12 @@ def main():
         dotnet, agent_dll, "--pipeline", receiver_dll, nats, postgres, rust / "sentinelx-verify.exe")
     run("Live R09 checkpoint and late review", sys.executable, tests / "check_live_correlation.py", *base)
     run("Signed live windows, watermark and result cursor", sys.executable, tests / "check_live_windows.py", *base)
+    run("Fleet commit deadline and log delay", sys.executable, tests / "check_fleet_deadline.py")
+    window_check = (sys.executable, ROOT / "tools/benchmark_fleet.py", dotnet, receiver_dll, nats, postgres,
+                    "--partitions", "2", "--rate", "180", "--seconds", "5", "--request-batch", "24",
+                    "--fixture-seed", "1215")
+    run("R09 window exact evidence", *window_check, "--window-r09")
+    run("Mixed rules exact evidence", *window_check, "--mixed-rules")
     run("Linux audit fixture read", rust / "sentinelx-audit-replay.exe", ROOT / "lab/fixtures/linux-audit-synthetic.log")
     run("Console build", "npm.cmd", "run", "build", cwd=app / "console")
     run("Browser console checks", "npm.cmd", "test", cwd=app / "console")

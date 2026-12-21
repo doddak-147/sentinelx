@@ -6,6 +6,8 @@ namespace SentinelX.LabReceiver;
 internal sealed record LiveProgress(long Checkpoint, int Processed, int Findings, int ReviewItems)
 {
     [System.Text.Json.Serialization.JsonIgnore]
+    internal long CommitReturnedUs { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
     internal IReadOnlyList<long>? FindingAnchors { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal long? RetainedWindowRows { get; init; }
@@ -173,7 +175,8 @@ internal sealed partial class PostgresEventStore
             UPDATE sentinelx_lab.live_state SET checkpoint=@seq,state=@state::jsonb WHERE pack=@pack
             """, token, ("seq", checkpoint), ("pack", pack), ("state", JsonSerializer.Serialize(state, AnalysisCommand.Output)));
         await tx.CommitAsync(token);
-        return new LiveProgress(checkpoint, batch.Count, findings, reviews);
+        var commitReturnedUs = LabTiming.CaptureCommitReturn();
+        return new LiveProgress(checkpoint, batch.Count, findings, reviews) { CommitReturnedUs = commitReturnedUs };
 
         async Task FlushFindings()
         {

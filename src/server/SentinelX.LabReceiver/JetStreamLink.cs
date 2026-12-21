@@ -9,6 +9,8 @@ namespace SentinelX.LabReceiver;
 internal sealed record BrokerAckSnapshot(DateTimeOffset Generation, DateTimeOffset ConsumerCreated,
     ulong BrokerSequence, ulong LastStoredSequence);
 
+internal sealed class BrokerGenerationException(string message) : InvalidOperationException(message);
+
 internal sealed class JetStreamLink : IAsyncDisposable
 {
     private sealed record PublishSession(long Revision, DateTimeOffset Generation);
@@ -40,6 +42,8 @@ internal sealed class JetStreamLink : IAsyncDisposable
     private readonly int unacknowledgedLimit;
     private readonly ValidatedRecordCache? validatedRecords;
     private readonly FleetTelemetry? telemetry;
+    private readonly string streamId;
+    private readonly int pubAckSampleEvery;
     private readonly SemaphoreSlim publisher = new(1, 1);
     private readonly SemaphoreSlim publishStartup = new(1, 1);
     private long connectionRevision;
@@ -48,6 +52,7 @@ internal sealed class JetStreamLink : IAsyncDisposable
     private long losePubAck;
     private long delayPubAck;
     private readonly int pubAckDelayMs;
+    private long publicationGroups;
     internal long ConnectionRevision => Volatile.Read(ref connectionRevision);
     internal bool RequiresDurableBinding => retainedLookup is not null;
 
@@ -76,9 +81,12 @@ internal sealed class JetStreamLink : IAsyncDisposable
         epoch = settings.JetStreamEpoch;
         retainedLookup = retainUntilTrim ? commitLookup : null;
         publishWindow = settings.EffectivePublishWindow;
-        unacknowledgedLimit = Math.Max(32, settings.PostgresRegistrationBatch);
+        unacknowledgedLimit = settings.JetStreamMaxAckPending ?? Math.Max(32, settings.PostgresRegistrationBatch);
         validatedRecords = settings.ValidatedRecords;
         telemetry = settings.Telemetry;
+        streamId = settings.StreamId;
+        pubAckSampleEvery = LabTiming.HttpEnabled && telemetry is not null && settings.DataClass == "synthetic"
+            ? LabTiming.PubAckSampleEvery : 0;
         this.losePubAck = losePubAck;
         this.delayPubAck = delayPubAck;
         this.pubAckDelayMs = pubAckDelayMs;
@@ -127,11 +135,11 @@ internal sealed class JetStreamLink : IAsyncDisposable
         if (createIfMissing)
         {
             if (revision != Volatile.Read(ref connectionRevision))
-                throw new InvalidOperationException("Broker connection changed during stream verification.");
+                throw new BrokerGenerationException("Broker connection changed during stream verification.");
             if (retainedStreamCreated is { } accepted && accepted != info.Created)
-                throw new InvalidOperationException("The retained stream belongs to another broker incarnation.");
+                throw new BrokerGenerationException("The retained stream belongs to another broker incarnation.");
             if (binding is not null && binding != info.Created.ToString("O", System.Globalization.CultureInfo.InvariantCulture))
-                throw new InvalidOperationException("The retained stream differs from the committed database binding.");
+                throw new BrokerGenerationException("The retained stream differs from the committed database binding.");
             if (retainUntilTrim)
                 retainedStreamCreated = info.Created;
             if (retainedLookup is null || binding is not null)
@@ -197,15 +205,19 @@ internal sealed class JetStreamLink : IAsyncDisposable
             var session = await VerifyPublishSession(token);
             VerifyDurableBinding(session, binding);
             if (requiredRevision is { } expected && expected != session.Revision)
-                throw new InvalidOperationException("Broker connection changed before ordered publication.");
+                throw new BrokerGenerationException("Broker connection changed before ordered publication.");
             await ConfirmGeneration();
             var receipts = new List<LabReceipt>(events.Count);
             var pending = new NatsJSPublishConcurrentFuture[Math.Min(publishWindow, events.Count)];
             var progress = telemetry is null ? null : new ConfirmedPublication();
+            var sample = pubAckSampleEvery != 0 && events.Count != 0 && ++publicationGroups % pubAckSampleEvery == 0
+                ? new PublicationAckObservation[events.Count] : null;
+            var sampleBegan = LabTiming.WorkerStamp(sample is not null);
+            var sampleBeganUs = sample is null ? 0 : LabTiming.UtcMicroseconds();
             try
             {
                 for (var offset = 0; offset < events.Count; offset += publishWindow)
-                    await PublishWindow(events, offset, session, pending, receipts, progress, timing, token);
+                    await PublishWindow(events, offset, session, pending, receipts, progress, timing, sample, token);
             }
             catch (Exception error) when (error is NatsException or InvalidOperationException or OperationCanceledException)
             {
@@ -222,6 +234,8 @@ internal sealed class JetStreamLink : IAsyncDisposable
             }
             await ConfirmGeneration();
             ReportProgress();
+            if (sample is not null)
+                LabTiming.RecordPubAckSample(streamId, sampleBeganUs, sampleBegan, sample);
             if (LabTiming.Enabled)
                 LabTiming.RecordPublished(events);
             return new LabReceiptBatch(receipts);
@@ -230,7 +244,7 @@ internal sealed class JetStreamLink : IAsyncDisposable
             {
                 var start = LabTiming.Start();
                 if (!await IsCurrentGeneration(session.Revision, session.Generation, token))
-                    throw new InvalidOperationException("The JetStream publication generation changed.");
+                    throw new BrokerGenerationException("The JetStream publication generation changed.");
                 timing.GenerationMs += LabTiming.Milliseconds(start);
             }
 
@@ -248,36 +262,44 @@ internal sealed class JetStreamLink : IAsyncDisposable
 
     private async Task PublishWindow(IReadOnlyList<EventInput> events, int offset, PublishSession session,
         NatsJSPublishConcurrentFuture[] pending, List<LabReceipt> receipts, ConfirmedPublication? progress,
-        PublicationTiming timing, CancellationToken token)
+        PublicationTiming timing, PublicationAckObservation[]? sample, CancellationToken token)
     {
         var count = Math.Min(pending.Length, events.Count - offset);
         var issued = 0;
+        var responses = sample is null ? null : new Task<PubAckResponse>[count];
+        using var observerStop = sample is null ? null : CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
             var queued = LabTiming.Start();
             for (; issued < count; issued++)
             {
                 if (session.Revision != ConnectionRevision)
-                    throw new InvalidOperationException("Broker connection changed during publication.");
+                    throw new BrokerGenerationException("Broker connection changed during publication.");
                 var item = events[offset + issued];
                 validatedRecords?.Remember(item);
                 // This await queues the publish in order. Its future reads the reply on its own inbox.
+                var enqueueStarted = LabTiming.WorkerStamp(sample is not null);
                 pending[issued] = await context.PublishConcurrentAsync(subject, item.Bytes,
                     serializer: NatsRawSerializer<byte[]>.Default,
                     opts: new NatsJSPubOpts { ExpectedStream = stream, MsgId = $"{item.Id}:{item.Digest}" },
                     cancellationToken: token);
+                if (responses is not null)
+                    responses[issued] = ObservePubAck(pending[issued], sample!, offset + issued, item.Sequence,
+                        enqueueStarted, observerStop!.Token);
             }
             timing.EnqueueMs += LabTiming.Milliseconds(queued);
             var receiving = LabTiming.Start();
             for (var index = 0; index < count; index++)
             {
                 var item = events[offset + index];
-                var ack = await pending[index].GetResponseAsync(token);
+                var ack = responses is null ? await pending[index].GetResponseAsync(token) : await responses[index];
                 if (Interlocked.CompareExchange(ref losePubAck, 0, item.Sequence) == item.Sequence)
                     throw new NatsJSPublishNoResponseException();
                 if (ack.Error is { } error)
                     throw new NatsJSApiException(error);
-                if (ack.Stream != stream || ack.Seq == 0 || session.Revision != ConnectionRevision)
+                if (session.Revision != ConnectionRevision)
+                    throw new BrokerGenerationException("Broker connection changed while receiving an acknowledgment.");
+                if (ack.Stream != stream || ack.Seq == 0)
                     throw new InvalidOperationException("JetStream returned an unexpected publish acknowledgment.");
                 if (Interlocked.CompareExchange(ref delayPubAck, 0, item.Sequence) == item.Sequence)
                 {
@@ -292,9 +314,24 @@ internal sealed class JetStreamLink : IAsyncDisposable
         }
         finally
         {
+            if (responses is not null)
+            {
+                await observerStop!.CancelAsync();
+                // Later observations may have failed after an earlier reply stopped this window.
+                // Join them before disposing the inboxes; the ordered loop reports its own failure.
+                await ((Task)Task.WhenAll(responses.Take(issued))).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
             for (var index = 0; index < issued; index++)
                 await pending[index].DisposeAsync();
         }
+    }
+
+    private static async Task<PubAckResponse> ObservePubAck(NatsJSPublishConcurrentFuture future,
+        PublicationAckObservation[] samples, int index, long sequence, long enqueueStarted, CancellationToken token)
+    {
+        var response = await future.GetResponseAsync(token);
+        samples[index] = new(sequence, enqueueStarted, LabTiming.WorkerStamp(true));
+        return response;
     }
 
     internal async Task<long> VerifyPublication(string? binding, CancellationToken token)
@@ -307,7 +344,7 @@ internal sealed class JetStreamLink : IAsyncDisposable
     private void VerifyDurableBinding(PublishSession session, string? binding)
     {
         if (RequiresDurableBinding && binding != session.Generation.ToString("O", System.Globalization.CultureInfo.InvariantCulture))
-            throw new InvalidOperationException("The request has no matching durable broker binding.");
+            throw new BrokerGenerationException("The request has no matching durable broker binding.");
     }
 
     private async Task<PublishSession> VerifyPublishSession(CancellationToken token)
@@ -323,7 +360,7 @@ internal sealed class JetStreamLink : IAsyncDisposable
                 await EnsureStream(token, createIfMissing: true);
             current = Volatile.Read(ref verifiedSession);
             return current is not null && current.Revision == ConnectionRevision
-                ? current : throw new InvalidOperationException("A verified broker binding is unavailable.");
+                ? current : throw new BrokerGenerationException("A verified broker binding is unavailable.");
         }
         finally
         {

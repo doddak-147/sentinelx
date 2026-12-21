@@ -43,7 +43,7 @@ internal static class CommitReceipts
             new LabReceipt(query.EventId, query.Digest, LabBatch.PendingCommit)).ToArray());
 
     internal static async Task<PublishSubmission> Submit(JetStreamLink broker, PostgresEventStore? store,
-        OrderedIngress? ordered, IReadOnlyList<EventInput> events, CancellationToken token)
+        OrderedIngress? ordered, IReadOnlyList<EventInput> events, ResumeApproval? expectedApproval, CancellationToken token)
     {
         var started = LabTiming.Start();
         var timing = new PublicationTiming();
@@ -53,7 +53,8 @@ internal static class CommitReceipts
             return new PublishSubmission(result, 0, LabTiming.Milliseconds(started), timing);
         }
         var (sequence, durable, binding) = await store.ReadCommitSnapshot(
-            events.Select(item => new LabReceiptQuery(item.Id, item.Digest)).ToArray(), token, broker.RequiresDurableBinding);
+            events.Select(item => new LabReceiptQuery(item.Id, item.Digest)).ToArray(), token, expectedApproval,
+            broker.RequiresDurableBinding);
         var conflicts = durable.Values.Where(receipt => receipt.Status == LabBatch.Conflict).ToArray();
         if (conflicts.Length > 0)
             await store.AuditConflicts(conflicts, token);
@@ -99,8 +100,9 @@ internal sealed partial class PostgresEventStore
         await tx.CommitAsync(token);
     }
 
-    internal async Task<Dictionary<string, LabReceipt>> ReadCommitReceipts(IReadOnlyList<LabReceiptQuery> requested, CancellationToken token) =>
-        (await ReadCommitSnapshot(requested, token)).Receipts;
+    internal async Task<Dictionary<string, LabReceipt>> ReadCommitReceipts(IReadOnlyList<LabReceiptQuery> requested,
+        ResumeApproval? expectedApproval, CancellationToken token) =>
+        (await ReadCommitSnapshot(requested, token, expectedApproval)).Receipts;
 
     internal async Task<long> ReadRegisteredThrough(CancellationToken token)
     {
@@ -110,10 +112,25 @@ internal sealed partial class PostgresEventStore
         return Math.Max(0, await ReadRegisteredThrough(connection, tx, token));
     }
 
-    private async Task<long> ReadRegisteredThrough(NpgsqlConnection connection, NpgsqlTransaction tx, CancellationToken token)
+    private async Task<long> ReadRegisteredThrough(NpgsqlConnection connection, NpgsqlTransaction tx,
+        CancellationToken token, ResumeApproval? expectedApproval = null)
     {
-        var initialized = await Scalar(connection, tx, "SELECT to_regclass('sentinelx_lab.stream_state') IS NOT NULL", token);
-        if (initialized is not true)
+        var schema = (string?)await Scalar(connection, tx, """
+            SELECT CASE
+                WHEN to_regclass('sentinelx_lab.stream_state') IS NULL THEN 'uninitialized'
+                WHEN @check_resume AND to_regclass('sentinelx_lab.broker_resume') IS NOT NULL THEN 'resume'
+                ELSE 'initialized'
+            END
+            """, token, ("check_resume", expectedApproval.HasValue));
+        if (expectedApproval is { } expected)
+        {
+            // Use the receipt and binding snapshot. A receiver started before approval
+            // can never begin serving the approved epoch without revalidating on startup.
+            var current = schema == "resume" ? await ReadResumeApproval(connection, tx, token) : default;
+            if (current != expected)
+                throw new ResumeApprovalChangedException();
+        }
+        if (schema == "uninitialized")
             return -1; // The broker can accept its first batch before the worker initializes the DB.
         var registered = await Scalar(connection, tx, """
             SELECT last_sequence FROM sentinelx_lab.stream_state WHERE singleton=true AND enrollment=@enrollment
@@ -122,13 +139,13 @@ internal sealed partial class PostgresEventStore
     }
 
     internal async Task<CommitSnapshot> ReadCommitSnapshot(IReadOnlyList<LabReceiptQuery> requested, CancellationToken token,
-        bool includeBinding = false)
+        ResumeApproval? expectedApproval, bool includeBinding = false)
     {
         await using var connection = await database.OpenConnectionAsync(token);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
         await Execute(connection, tx, "SET TRANSACTION READ ONLY", token);
         var receipts = new Dictionary<string, LabReceipt>(StringComparer.Ordinal);
-        var sequence = await ReadRegisteredThrough(connection, tx, token);
+        var sequence = await ReadRegisteredThrough(connection, tx, token, expectedApproval);
         if (sequence < 0)
             return new CommitSnapshot(0, receipts, null);
 

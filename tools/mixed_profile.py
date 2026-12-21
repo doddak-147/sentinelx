@@ -29,11 +29,12 @@ def records(identity, count, base):
         yield encoded
 
 
-def rules(folder):
+def rules(folder, *, extended):
     folder.mkdir()
     source = ROOT / "contracts/rules"
     definitions = [json.loads((source / "sysmon-lab-sequence.v1.json").read_bytes())]
-    for kind in ("count", "distinct", "ancestor"):
+    kinds = ("count", "distinct", "ancestor") if extended else ()
+    for kind in kinds:
         rule = json.loads((source / "lab-extended" / f"{kind}.rule.json").read_bytes())
         rule["required_sources"] = ["sysmon"]
         rule["version"] = "1.1.0"
@@ -47,13 +48,15 @@ def rules(folder):
     return sha256(canonical(sorted(definitions, key=lambda rule: rule["id"]))).hexdigest()
 
 
-def expected(count):
+def expected(count, *, extended):
     distinct = {3: (1, 2, 3), 4: (1, 2, 4), 5: (2, 4, 5)}
     expected = set()
     for group in range(count // 3):
         block, member = divmod(group, 6)
         first = group * 3 + 1
         expected.add(("SX-R09", first + 2, (first, first + 1, first + 2)))
+        if not extended:
+            continue
         if member > 0:
             expected.add(("SX-R32", first + 1, (first - 3, first + 1)))
         if member >= 2:
@@ -64,7 +67,7 @@ def expected(count):
     return expected
 
 
-def verify(sql, database, size):
+def verify(sql, database, size, *, extended):
     actual = sql("""
         SELECT body->>'rule',seq,
             (SELECT string_agg(entry->>'sequence',',' ORDER BY ordinal)
@@ -75,7 +78,7 @@ def verify(sql, database, size):
     for line in actual:
         rule, seq, evidence = line.split("|")
         findings.add((rule, int(seq), tuple(map(int, evidence.split(",")))))
-    required = expected(size)
+    required = expected(size, extended=extended)
     assert len(actual) == len(findings) and findings == required, (
         f"{database}: {len(required - findings)} missing, {len(findings - required)} unexpected, "
         f"{len(actual) - len(findings)} duplicate findings"

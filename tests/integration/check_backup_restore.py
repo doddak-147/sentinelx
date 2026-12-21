@@ -1,31 +1,64 @@
 """Restore local synthetic PostgreSQL evidence and the latest enrollment ledger."""
 
 import argparse
-from contextlib import closing
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from hashlib import sha256
+from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 from tempfile import TemporaryDirectory
 import time
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from check_detection_evidence import signing_identity
-from check_jetstream_ingest import free_port, postgres, process, run, wait_until
-from check_lab_transport import ROOT, certificates, receiver, request, request_payload
+from check_jetstream_ingest import free_port, inspect_jetstream, postgres, process, run, wait_until
+from check_lab_transport import ROOT, certificates, client_tls, receiver, request, request_payload, submit_payload
+
+
+def pg_cli(bin_path, dsn, name):
+    settings = dict(part.split("=", 1) for part in dsn.read_text(encoding="ascii").split(";"))
+    program = bin_path / (name + (".exe" if os.name == "nt" else ""))
+    command = [program, "--host", settings["Host"], "--port", settings["Port"], "--username", settings["Username"],
+               "--dbname", settings["Database"]]
+    return command, dict(os.environ, PGPASSWORD=settings["Password"])
 
 
 def pg_archive(bin_path, dsn, mode, archive):
-    settings = dict(part.split("=", 1) for part in dsn.read_text(encoding="ascii").split(";"))
     dump = mode == "dump"
-    name = "pg_dump" if dump else "pg_restore"
-    program = bin_path / (name + (".exe" if os.name == "nt" else ""))
-    common = ["--host", settings["Host"], "--port", settings["Port"], "--username", settings["Username"],
-              "--dbname", settings["Database"], "--no-owner", "--no-acl"]
+    command, env = pg_cli(bin_path, dsn, "pg_dump" if dump else "pg_restore")
     operation = ["--format=custom", "--file", archive] if dump else ["--single-transaction", archive]
-    return run([program, *common, *operation], env=dict(os.environ, PGPASSWORD=settings["Password"]), timeout=45)
+    return run([*command, "--no-owner", "--no-acl", *operation], env=env, timeout=45)
+
+
+@contextmanager
+def gate_transition(pg, dsn, sql):
+    command, env = pg_cli(pg, dsn, "psql")
+    with subprocess.Popen([*map(str, command), "-X", "-q", "-w", "-v", "ON_ERROR_STOP=1"],
+                          env=dict(env, PGAPPNAME="sentinelx_fixture_resume_gate"),
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as gate:
+        try:
+            gate.stdin.write(b"BEGIN; SELECT created FROM sentinelx_lab.broker_binding WHERE singleton FOR UPDATE;\n")
+            gate.stdin.flush()
+            wait_until(lambda: sql("SELECT exists(SELECT FROM pg_stat_activity WHERE "
+                                   "application_name='sentinelx_fixture_resume_gate' AND state='idle in transaction');") == "t",
+                       "fixture holds the binding row")
+            yield
+        finally:
+            if gate.poll() is None:
+                gate.stdin.write(b"ROLLBACK;\n")
+                gate.stdin.close()
+                try:
+                    gate.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    gate.kill()
+                    gate.wait(timeout=5)
 
 
 def copy_ledger(source, destination):
@@ -155,9 +188,9 @@ def scenario(dotnet, agent, server, nats, pg, verifier, root):
         assert evidence["completeness"] == "trusted-checkpoint-matched" and evidence["events"] == len(events)
         restore_seconds = time.perf_counter() - restore_start
 
-        def reject(options, reason=None):
-            restored_settings.write_text(json.dumps(options), encoding="utf-8")
-            result = run([*server_command, restored_settings], accepted=False)
+        def reject(options, reason=None, path=restored_settings):
+            path.write_text(json.dumps(options), encoding="utf-8")
+            result = run([*server_command, path], accepted=False)
             assert b"https://" not in result.stdout
             if reason is not None:
                 assert reason in result.stderr, result.stderr
@@ -195,9 +228,9 @@ def scenario(dotnet, agent, server, nats, pg, verifier, root):
 
         restored_ledger.unlink()
         copy_ledger(backup / "ledger-after-revocation.db", restored_ledger)
-        old_dir, next_dir = destination / "old", destination / "next"
-        old_dir.mkdir()
-        next_dir.mkdir()
+        old_dir, next_dir, early_dir = (destination / part for part in ("old", "next", "early"))
+        for folder in (old_dir, next_dir, early_dir):
+            folder.mkdir()
         old = {key: value for key, value in restored.items() if key != "restoreGate"}
         old["jetStreamPort"] = port
         next_port = free_port()
@@ -213,18 +246,74 @@ def scenario(dotnet, agent, server, nats, pg, verifier, root):
         assert json.loads(run(cutover).stdout)["status"] == "planned"
         assert sql("SELECT created FROM sentinelx_lab.broker_binding;") == binding
         with process([nats, "-c", broker], old_dir / "broker.log", "Server is ready"), \
-                receiver(server_command, old_dir, old) as previous_endpoint, \
-                process([nats, "-c", next_config], next_dir / "broker.log", "Server is ready"):
+                receiver(server_command, old_dir, old, lab_timings=True) as previous_endpoint, \
+                process([nats, "-c", next_config], next_dir / "broker.log", "Server is ready"), \
+                receiver(server_command, early_dir, next_settings) as early_endpoint:
             rejected = run([*cutover[:-1], destination / "missing-proof.json", "--apply"], accepted=False)
             assert rejected.returncode != 0 and sql("SELECT created FROM sentinelx_lab.broker_binding;") == binding
-            assert json.loads(run([*cutover, "--apply"]).stdout)["status"] == "applied"
+            old_worker = [*server_command, "worker", old_dir / "receiver.json", dsn]
+            old_stream = "SX_LAB_" + identity["stream_id"].replace("-", "") + "_" + old["jetStreamEpoch"]
+            commit_route = "/agent/v1/events:commits"
+            address = urlsplit(previous_endpoint)
+
+            def old_floor():
+                return asyncio.run(inspect_jetstream(port, old_stream, consumer=True))
+
+            def waits_on(query):
+                return sql("SELECT exists(SELECT FROM pg_stat_activity WHERE usename='sentinelx_worker' "
+                           f"AND wait_event_type='Lock' AND query LIKE '%{query}%');") == "t"
+
+            with closing(HTTPSConnection(address.hostname, address.port, context=client_tls(ca, renewed),
+                                         timeout=5)) as keepalive, \
+                    process(old_worker, old_dir / "in-flight-worker.log", "worker-ready") as inflight, \
+                    ThreadPoolExecutor(max_workers=1) as pool:
+                assert submit_payload(keepalive, commit_route, "application/json", body)[0] == 200
+                original_socket = keepalive.sock
+                assert original_socket is not None
+                wait_until(lambda: old_floor() == len(events), "old epoch finished the approved prefix")
+                with gate_transition(pg, dsn, sql):
+                    promotion = pool.submit(run, [*cutover, "--apply"])
+                    wait_until(lambda: waits_on("broker_binding WHERE singleton FOR UPDATE"),
+                               "transition holds stream state and waits for the binding")
+                    assert request(previous_endpoint, ca, renewed, pending[:1])[0] == 200
+                    wait_until(lambda: waits_on("stream_state WHERE singleton FOR UPDATE"),
+                               "in-flight registration waits for the transition")
+                assert json.loads(promotion.result().stdout)["status"] == "applied"
+                assert inflight.wait(timeout=8) == 1
+                assert "Worker operation failed (InvalidDataException)" in (old_dir / "in-flight-worker.log").read_text()
+                assert old_floor() == len(events)
+                assert sql("SELECT last_sequence FROM sentinelx_lab.stream_state;") == str(len(events))
+                assert keepalive.sock is original_socket
+                diagnostic = {}
+                assert submit_payload(keepalive, commit_route, "application/json", body,
+                                      retry_headers=diagnostic) == (503, b"")
+                assert diagnostic["lab_failure"] == "restore-approval-changed" and keepalive.sock is None
+            assert request_payload(previous_endpoint, ca, renewed, commit_route, "application/json", body) == (503, b"")
+            assert request_payload(early_endpoint, ca, renewed, commit_route, "application/json", body) == (503, b"")
+            assert request(early_endpoint, ca, renewed, pending[:1]) == (503, b"")
+            print("restore_transition_race=queued_old_registration_rejected_without_commit_or_ack")
+            print("resume_receiver=keepalive_new_connection_and_early_next_epoch_require_restart_after_approval")
             assert json.loads(run([*cutover, "--apply"]).stdout)["status"] == "already-applied"
             assert sql("SELECT count(*) FROM sentinelx_lab.broker_resume;") == "1"
+            assert sql("SELECT ledger_sha256 FROM sentinelx_lab.broker_resume;") == ledger_hash
             assert sql("SELECT created FROM sentinelx_lab.broker_binding;") != binding
             assert request(previous_endpoint, ca, renewed, pending)[0] == 503
             run([*server_command, "worker", old_dir / "receiver.json", dsn], accepted=False)
             run([*server_command, "broker-trim", old_dir / "receiver.json", dsn, "--apply"], accepted=False)
+            reject(old, b"receiver epoch does not match", old_dir / "receiver.json")
+            reject(dict(next_settings, revocationDatabase=str(stale)), b"approved revocation snapshot", next_file)
+            sql("UPDATE sentinelx_lab.broker_resume SET ledger_sha256=NULL;")
+            reject(next_settings, b"approved revocation snapshot", next_file)
+            legacy_settings = dict(next_settings, legacyResumeLedgerSha256=ledger_hash)
+            with receiver(server_command, next_dir, legacy_settings) as legacy_endpoint:
+                assert request_payload(legacy_endpoint, ca, renewed, commit_route, "application/json", body)[0] == 200
+                next_file.write_text(json.dumps(next_settings), encoding="utf-8")
+                assert json.loads(run([*cutover, "--apply"]).stdout)["status"] == "already-applied"
+                assert request_payload(legacy_endpoint, ca, renewed, commit_route, "application/json", body) == (503, b"")
+            assert sql("SELECT ledger_sha256 FROM sentinelx_lab.broker_resume;") == ledger_hash
             with receiver(server_command, next_dir, next_settings) as live_endpoint:
+                assert request(live_endpoint, ca, previous, pending[:1])[0] is None
+                assert request_payload(live_endpoint, ca, renewed, commit_route, "application/json", body)[0] == 200
                 with process([*server_command, "worker", next_file, dsn], next_dir / "worker.log", "worker-ready"):
                     send = [dotnet, agent, "send-lab", spool, live_endpoint, ca, *renewed[:2]]
                     run(send)
@@ -232,11 +321,16 @@ def scenario(dotnet, agent, server, nats, pg, verifier, root):
                                "queued suffix committed in the new broker epoch")
                     run([*send, "--commits-only"])
                     assert not run([dotnet, agent, "peek", spool]).stdout
+                copy_ledger(stale, stale_swap)
+                stale_swap.replace(restored_ledger)
+                assert request(live_endpoint, ca, previous, pending[:1])[0] is None
+                assert request(live_endpoint, ca, renewed, pending[:1])[0] is None
         assert sql("SELECT encode(body,'hex') FROM sentinelx_lab.events ORDER BY seq;").splitlines() == [
             event.hex() for event in events + pending]
         assert sql("SELECT count(DISTINCT broker_generation) FROM sentinelx_lab.events;") == "2"
         assert sql("SELECT count(*) FROM sentinelx_lab.quarantine;") == "0"
     print("restore_resume=missing_suffix_rejected_old_epoch_fenced_one_cutover_three_exact_records_replayed")
+    print("resume_ledger=stale_start_rejected_legacy_pin_verified_runtime_swap_rejected")
     print(json.dumps(dict(backup_restore="gated_listener_exact_chain_pinned_checkpoint_and_current_ledger",
                           restored_events=len(events), archive_bytes=archive.stat().st_size,
                           backup_seconds=round(backup_seconds, 3), restore_verified_seconds=round(restore_seconds, 3))))

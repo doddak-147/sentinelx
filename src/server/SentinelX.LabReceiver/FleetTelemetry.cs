@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -32,6 +33,9 @@ internal sealed class FleetTelemetry(LabSettings settings)
     private long fullValidations;
     private long registrationTicks = -1;
     private long analysisTicks = -1;
+    private readonly ConcurrentDictionary<string, long> unavailable = new();
+
+    internal void Unavailable(string reason) => unavailable.AddOrUpdate(reason, 1, static (_, count) => count + 1);
 
     internal void Observe(byte[] bytes, DateTime expires)
     {
@@ -156,6 +160,7 @@ internal sealed class FleetTelemetry(LabSettings settings)
                 registered_eps = Math.Round(Interlocked.Exchange(ref registered, 0) / seconds, 2),
                 reused_validations = Interlocked.Read(ref reusedValidations),
                 full_validations = Interlocked.Read(ref fullValidations),
+                http_503_by_reason = unavailable.ToArray().ToDictionary(),
                 analysis_lag = checkpoint >= 0 && committed >= checkpoint ? committed - checkpoint : null,
                 last_registration_batch_ms = ingest < 0 ? (double?)null : TimeSpan.FromTicks(ingest).TotalMilliseconds,
                 last_analysis_batch_ms = analysis < 0 ? (double?)null : TimeSpan.FromTicks(analysis).TotalMilliseconds

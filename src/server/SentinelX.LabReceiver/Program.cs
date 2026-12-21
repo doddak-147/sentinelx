@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Data.Sqlite;
 using NATS.Client.Core;
+using NATS.Client.JetStream;
 using Npgsql;
 using SentinelX.LabReceiver;
 using SentinelX.LabTransport;
@@ -25,13 +26,14 @@ if (args is ["rule-sign" or "rule-verify", _, _] or ["rule-compare", _, _, _, _]
     return await RuleTrust.Run(args);
 
 if (args is ["worker", _, _] or ["worker", _, _,
-    "--commit-one-without-ack" or "--commit-batch-with-one-ack" or "--delay-ack-after-commit"])
+    "--commit-one-without-ack" or "--commit-batch-with-one-ack" or "--delay-ack-after-commit" or "--pause-after-prefetch"])
 {
     var fault = args.ElementAtOrDefault(3) switch
     {
         "--commit-one-without-ack" => WorkerFault.SingleCommitWithoutAck,
         "--commit-batch-with-one-ack" => WorkerFault.BatchCommitWithPartialAck,
         "--delay-ack-after-commit" => WorkerFault.DelayedAckAfterCommit,
+        "--pause-after-prefetch" => WorkerFault.PauseAfterPrefetch,
         _ => WorkerFault.None
     };
     return await IngestWorker.RunCommand(args[1], args[2], fault);
@@ -120,12 +122,14 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
     var revocations = settings.RevocationDatabase is { } path
         ? new LabRevocations(path, settings.Enrollment, settings.ClientFingerprint) : null;
     var restore = settings.RestoreGate;
+    var pinnedLedger = restore?.LedgerSha256;
+    ResumeApproval? expectedApproval = null;
     PinnedChainCheck? pinnedCheck = null;
     bool AllowsClient(X509Certificate2 client)
     {
         var fingerprint = LabBatch.Digest(client.RawData);
         if (revocations is not null)
-            return revocations.Allows(fingerprint, restore?.LedgerSha256) && settings.ValidClientCertificate(client, root);
+            return revocations.Allows(fingerprint, pinnedLedger) && settings.ValidClientCertificate(client, root);
         if (fingerprint != settings.ClientFingerprint)
             return false;
         var prior = Volatile.Read(ref pinnedCheck);
@@ -150,6 +154,21 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
     }
     if (settings.JetStreamRetainUntilTrim && commitStore is null)
         throw new InvalidDataException("The retained receiver requires its commit database.");
+    if (restore is null && settings.JetStreamRetainUntilTrim)
+    {
+        using var activation = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        activation.CancelAfter(TimeSpan.FromSeconds(5));
+        var approval = await commitStore!.ReadActiveResumeApproval(activation.Token);
+        expectedApproval = approval;
+        if (approval.Epoch is not null)
+        {
+            if (settings.JetStreamEpoch != approval.Epoch)
+                throw new InvalidDataException("The receiver epoch does not match the approved restore.");
+            pinnedLedger = approval.LedgerSha256 ?? settings.LegacyResumeLedgerSha256;
+            if (!LabBatch.IsDigest(pinnedLedger) || revocations is null || revocations.RestoreDigest() != pinnedLedger)
+                throw new InvalidDataException("The resumed receiver requires the approved revocation snapshot.");
+        }
+    }
     await using var jetStream = settings.JetStreamPort != 0 && restore is null
         ? new JetStreamLink(settings, losePubAck, delayPubAck, pubAckDelayMs, commitStore) : null;
     using var ordered = settings.JetStreamOrderedIngress && commitStore is not null && jetStream is not null
@@ -207,7 +226,7 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
             context.Connection.ClientCertificate is not { } client || !AllowsClient(client))
             return Results.StatusCode(403);
         if (restore is not null && !commitOnly)
-            return Results.StatusCode(503);
+            return Unavailable("restore-read-only");
         var auth = LabTiming.Milliseconds(start);
         var decodeStart = LabTiming.Start();
         var mediaType = commitOnly || heartbeat ? LabBatch.JsonMediaType : LabBatch.MediaType;
@@ -224,6 +243,9 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
             var bytes = await LabBatch.ReadBoundedAsync(request.Body, bodyLimit, timeout.Token);
             if (heartbeat)
             {
+                if (expectedApproval is { } expected &&
+                    await commitStore!.ReadActiveResumeApproval(timeout.Token) != expected)
+                    throw new ResumeApprovalChangedException();
                 settings.Telemetry!.Observe(bytes, client.NotAfter.ToUniversalTime());
                 return Results.NoContent();
             }
@@ -233,8 +255,8 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
                 if (store is not null)
                     return Results.Json(store.ReadCommits(keys));
                 if (commitStore is null)
-                    return Results.StatusCode(503);
-                var receipts = await commitStore.ReadCommitReceipts(keys, timeout.Token);
+                    return Unavailable("commit-store-unconfigured");
+                var receipts = await commitStore.ReadCommitReceipts(keys, expectedApproval, timeout.Token);
                 return Results.Json(CommitReceipts.Complete(keys, receipts));
             }
             var events = EventInput.Parse(bytes, settings);
@@ -244,7 +266,7 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
             var decode = LabTiming.Milliseconds(decodeStart);
             if (jetStream is null)
                 return Results.Json(store!.Accept(events));
-            var response = await CommitReceipts.Submit(jetStream, commitStore, ordered, events, timeout.Token);
+            var response = await CommitReceipts.Submit(jetStream, commitStore, ordered, events, expectedApproval, timeout.Token);
             if (LabTiming.HttpEnabled)
             {
                 var stages = response.Timing;
@@ -265,7 +287,7 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
                     context.Response.Headers["X-SentinelX-Next-Sequence"] = next.ToString(CultureInfo.InvariantCulture);
                 }
             }
-            return Results.StatusCode(error.Busy ? 429 : 503);
+            return error.Busy ? Results.StatusCode(429) : Unavailable("sequence-wait");
         }
         catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
         catch (ConflictException) { return Results.Conflict(); }
@@ -275,10 +297,26 @@ static async Task Serve(LabSettings settings, long losePubAck, CancellationToken
             return Results.BadRequest();
         }
         catch (OperationCanceledException) { return Results.StatusCode(408); }
-        catch (SqliteException) { return Results.StatusCode(503); }
-        catch (NpgsqlException) { return Results.StatusCode(503); }
-        catch (InvalidOperationException) { return Results.StatusCode(503); }
-        catch (NatsException) { return Results.StatusCode(503); }
+        catch (ResumeApprovalChangedException)
+        {
+            context.Response.Headers.Connection = "close";
+            return Unavailable("restore-approval-changed");
+        }
+        catch (SqliteException) { return Unavailable("local-store"); }
+        catch (NpgsqlException) { return Unavailable("database"); }
+        catch (BrokerGenerationException) { return Unavailable("broker-generation"); }
+        catch (InvalidOperationException) { return Unavailable("receiver-state"); }
+        catch (NatsJSPublishNoResponseException) { return Unavailable("broker-puback-unconfirmed"); }
+        catch (NatsException error) when (error.InnerException is TimeoutException) { return Unavailable("broker-timeout"); }
+        catch (NatsException) { return Unavailable("broker"); }
+
+        IResult Unavailable(string reason)
+        {
+            settings.Telemetry?.Unavailable(reason);
+            if (LabTiming.HttpEnabled && settings.DataClass == "synthetic")
+                context.Response.Headers["X-SentinelX-Lab-Failure"] = reason;
+            return Results.StatusCode(503);
+        }
     }
     await app.StartAsync(stopping);
     Console.WriteLine(app.Urls.Single());

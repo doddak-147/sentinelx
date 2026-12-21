@@ -54,7 +54,7 @@ jobs:
           python tests/integration/check_lab_transport.py $dotnet $agent $receiver
           python tests/integration/check_file_integrity.py $dotnet $agent
           python tests/integration/check_sysmon_capture.py $dotnet $agent
-      - name: Verify restart recovery and manual pipeline suite
+      - name: Verify restart recovery, restore approval and manual pipeline
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
@@ -77,6 +77,7 @@ jobs:
           $receiver = 'src/server/SentinelX.LabReceiver/bin/Release/net10.0/SentinelX.LabReceiver.dll'
           python tests/integration/check_receipt_restart.py $dotnet $agent $receiver $natsExe $pgBin
           python tests/integration/check_broker_trim.py $dotnet $agent $receiver $natsExe $pgBin
+          python tests/integration/check_backup_restore.py $dotnet $agent $receiver $natsExe $pgBin tools/phase1/rust/target/release/sentinelx-verify.exe
           if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { return }
           python tests/integration/check_jetstream_ingest.py $dotnet $agent $receiver $natsExe $pgBin
           python tests/integration/check_commit_receipts.py $dotnet $agent $receiver $natsExe $pgBin
@@ -87,10 +88,10 @@ jobs:
           python tests/integration/check_backpressure.py $dotnet $agent $receiver $natsExe $pgBin
           python tests/integration/check_process_graph.py $dotnet $agent $receiver $natsExe $pgBin
           python tests/integration/check_detection_evidence.py $dotnet $agent $receiver $natsExe $pgBin tools/phase1/rust/target/release/sentinelx-verify.exe
-          python tests/integration/check_backup_restore.py $dotnet $agent $receiver $natsExe $pgBin tools/phase1/rust/target/release/sentinelx-verify.exe
           python tests/integration/check_sysmon_capture.py $dotnet $agent --pipeline $receiver $natsExe $pgBin tools/phase1/rust/target/release/sentinelx-verify.exe
           python tests/integration/check_live_correlation.py $dotnet $agent $receiver $natsExe $pgBin
           python tests/integration/check_live_windows.py $dotnet $agent $receiver $natsExe $pgBin
+          python tools/benchmark_fleet.py $dotnet $receiver $natsExe $pgBin --partitions 2 --rate 180 --seconds 5 --request-batch 24 --mixed-rules --fixture-seed 1215
 
   console:
     runs-on: ubuntu-latest

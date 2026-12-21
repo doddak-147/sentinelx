@@ -101,6 +101,11 @@ class ReusedConnections:
         self.lock = Lock()
         self.requests = self.reused = 0
 
+    def preconnect(self):
+        for connection in self.connections:
+            connection.connect()
+        return len(self.connections)
+
     def submit(self, batch, sample, retry_headers=None):
         connection = self.available.get()
         try:

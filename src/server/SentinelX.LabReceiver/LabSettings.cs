@@ -12,7 +12,8 @@ internal sealed record LabSettings(string? Database, string RootCertificate, str
     int JetStreamMaxMessages = 15_000, bool JetStreamRetainUntilTrim = false, string? CommitStatusDsn = null,
     int? JetStreamPublishWindow = null, int PostgresRegistrationBatch = 16, bool LiveCommitWakeups = true,
     int PostgresInsertRows = 32, bool JetStreamOrderedIngress = true, string? TrustedRuleKey = null,
-    int? JetStreamMaxUncommitted = null, string? JetStreamEpoch = null, RestoreGateOptions? RestoreGate = null)
+    int? JetStreamMaxUncommitted = null, string? JetStreamEpoch = null, RestoreGateOptions? RestoreGate = null,
+    string? LegacyResumeLedgerSha256 = null, int? JetStreamMaxAckPending = null, bool JetStreamPrefetch = false)
 {
     internal string Enrollment => $"{WorkspaceId}/{AgentId}/{StreamId}/{GenesisHead}" +
         (CaptureMode == "fixture" ? "" : $"/{CaptureMode}");
@@ -36,12 +37,18 @@ internal sealed record LabSettings(string? Database, string RootCertificate, str
             settings.JetStreamPublishWindow is < 1 or > 128 ||
             settings.PostgresRegistrationBatch is < 1 or > 128 ||
             settings.PostgresInsertRows is < 1 or > 128 ||
+            (settings.JetStreamMaxAckPending is { } pending &&
+                (pending is < 32 or > 128 || settings.JetStreamPort == 0)) ||
+            (settings.JetStreamPrefetch && (settings.DataClass != "synthetic" || settings.JetStreamPort == 0)) ||
             (settings.JetStreamEpoch is { } epoch && (!settings.JetStreamRetainUntilTrim ||
                 !Guid.TryParseExact(epoch, "N", out var epochId) || epochId == Guid.Empty || epochId.ToString("N") != epoch)) ||
             (settings.RestoreGate is { } restore &&
                 (settings.CommitStatusDsn is null || settings.RevocationDatabase is null ||
                  string.IsNullOrWhiteSpace(restore.Checkpoint) || string.IsNullOrWhiteSpace(restore.CustodyKey) ||
                  !LabBatch.IsDigest(restore.CheckpointSha256) || !LabBatch.IsDigest(restore.LedgerSha256))) ||
+            (settings.LegacyResumeLedgerSha256 is { } legacy &&
+                (!LabBatch.IsDigest(legacy) || !settings.JetStreamRetainUntilTrim || settings.RestoreGate is not null ||
+                 settings.CommitStatusDsn is null || settings.RevocationDatabase is null)) ||
             (settings.JetStreamMaxUncommitted is { } limit &&
                 (limit is < 1 or > 4096 || !settings.JetStreamOrderedIngress || settings.CommitStatusDsn is null)) ||
             (settings.JetStreamPort == 0 && (settings.JetStreamRetainUntilTrim || settings.JetStreamMaxMessages != 15_000)) ||

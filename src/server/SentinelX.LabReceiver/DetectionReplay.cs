@@ -17,6 +17,13 @@ internal sealed record AnalysisReport(string Mode, string DataClass, long AsOfSe
     IReadOnlyList<RuleOutcome> Rules, IReadOnlyList<DetectionAlert> Alerts, GraphSnapshot Graph,
     IReadOnlyList<SourceHealth>? SourceHealth = null, ReplayCoverage? Coverage = null);
 
+internal sealed class WindowEvaluationTiming
+{
+    internal long Graph;
+    internal long Prepare;
+    internal long Rules;
+}
+
 internal static class DetectionReplay
 {
     private const int GroupLimit = 2048;
@@ -24,18 +31,22 @@ internal static class DetectionReplay
     private sealed record Partial(long First, DetectionEvent[] Evidence);
 
     internal static (IReadOnlyList<DetectionAlert> Alerts, IReadOnlyList<RuleOutcome> Outcomes) EvaluateWindow(
-        RegisteredSnapshot input, string agent, RulePack pack, string dataClass, long after, long ancestorLookback)
+        RegisteredSnapshot input, string agent, RulePack pack, string dataClass, long after, long ancestorLookback,
+        WindowEvaluationTiming? timing)
     {
-        var report = Analyze(input, agent, pack, dataClass, window: (after, ancestorLookback));
+        var report = Analyze(input, agent, pack, dataClass, window: (after, ancestorLookback), timing: timing);
         return (report.Alerts, report.Rules);
     }
 
     internal static AnalysisReport Analyze(RegisteredSnapshot input, string agent, RulePack pack, string dataClass,
-        long firstFindingSequence = 1, ReplayCoverage? coverage = null, (long After, long AncestorLookback)? window = null)
+        long firstFindingSequence = 1, ReplayCoverage? coverage = null, (long After, long AncestorLookback)? window = null,
+        WindowEvaluationTiming? timing = null)
     {
+        var started = LabTiming.WorkerStamp(timing is not null);
         var actors = new Dictionary<long, ActorAttribution>();
         var parents = new Dictionary<string, string>(StringComparer.Ordinal);
         var graph = ProcessGraph.Build(agent, input.Sequence, input.Observations, dataClass, actors, parents);
+        var prepareStart = LabTiming.WorkerStamp(timing is not null);
         var events = new List<DetectionEvent>(input.Records.Count);
         for (var index = 0; index < input.Records.Count; index++)
         {
@@ -53,6 +64,7 @@ internal static class DetectionReplay
             .Select(item => ReadHealth(item.Observation.Sequence, item.Observation.EventId, item.Record)).ToArray();
         var results = new List<RuleOutcome>();
         var alerts = new List<DetectionAlert>();
+        var rulesStart = LabTiming.WorkerStamp(timing is not null);
         foreach (var rule in pack.Rules)
         {
             var outcome = Run(rule, ordered, sources, alerts, firstFindingSequence, parents, starts, window);
@@ -60,6 +72,12 @@ internal static class DetectionReplay
                 (coverage is { Status: "partial" or "history-truncated" } ||
                     health.Any(item => item.Status != "available"))
                 ? outcome with { Status = "insufficient-coverage" } : outcome);
+        }
+        if (timing is not null)
+        {
+            timing.Graph = prepareStart - started;
+            timing.Prepare = rulesStart - prepareStart;
+            timing.Rules = LabTiming.WorkerStamp(true) - rulesStart;
         }
         return new AnalysisReport("event-time-replay", dataClass, input.Sequence, pack.Hash, results, alerts, graph,
             health.Count == 0 ? null : health.TakeLast(100).ToArray(), coverage);

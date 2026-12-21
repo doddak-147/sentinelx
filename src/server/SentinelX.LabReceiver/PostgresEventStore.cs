@@ -8,11 +8,23 @@ namespace SentinelX.LabReceiver;
 
 internal sealed record RegisteredSnapshot(long Sequence, IReadOnlyList<GraphObservation> Observations, IReadOnlyList<byte[]> Records);
 internal sealed record RegistrationInput(long BrokerSequence, EventInput? Event, string Digest);
+internal readonly record struct RegistrationTiming(long Session, long StateLock, long Binding, long Write, long Insert,
+    long FinalBatch, long Commit);
 internal sealed class SnapshotSizeException() : IOException("Registered event snapshot exceeds 24 MiB.");
 
 internal sealed partial class PostgresEventStore : IAsyncDisposable
 {
     internal const string RegistrationChannel = "sentinelx_registration";
+    private const string AdvanceRegistrationHead = "UPDATE sentinelx_lab.stream_state SET last_sequence=@seq,head=@head WHERE singleton=true";
+    private const string InsertRegistrationEvents = """
+        INSERT INTO sentinelx_lab.events (seq,broker_generation,broker_seq,event_id,digest,record_head,body,
+            replay_actor,replay_time,is_source_health)
+        SELECT seq,@generation,broker,id,digest,head,body,actor,event_time,is_health
+        FROM unnest(@seqs::bigint[],@brokers::bigint[],@ids::text[],@digests::text[],@heads::text[],@bodies::bytea[],
+                    @actors::text[],@times::text[],@health::boolean[])
+            input(seq,broker,id,digest,head,body,actor,event_time,is_health)
+        ORDER BY seq;
+        """;
     private const int SnapshotByteLimit = 24 * 1024 * 1024;
     private static readonly string UnknownReplayBoot = Guid.Empty.ToString("D");
     private const string ReplayActor = """
@@ -40,6 +52,7 @@ internal sealed partial class PostgresEventStore : IAsyncDisposable
     private readonly string streamId;
     private readonly bool trackBrokerTrims;
     private readonly bool notifyLive;
+    private readonly bool profileWorker;
     private readonly int insertRows;
 
     internal PostgresEventStore(string dsnPath, LabSettings settings)
@@ -48,6 +61,7 @@ internal sealed partial class PostgresEventStore : IAsyncDisposable
         streamId = settings.StreamId;
         trackBrokerTrims = settings.JetStreamRetainUntilTrim;
         notifyLive = settings.LiveCommitWakeups;
+        profileWorker = LabTiming.ProfileWorker(settings);
         insertRows = settings.PostgresInsertRows;
         using var input = File.OpenRead(dsnPath);
         if (input.Length is < 1 or > 4096)
@@ -197,28 +211,37 @@ internal sealed partial class PostgresEventStore : IAsyncDisposable
         await tx.CommitAsync(token);
     }
 
-    internal async Task<IReadOnlyList<string>> RegisterBatch(string generation, IReadOnlyList<RegistrationInput> batch,
+    internal async Task<(IReadOnlyList<string> Results, long CommitReturnedUs, RegistrationTiming Timing)> RegisterBatch(
+        string generation, IReadOnlyList<RegistrationInput> batch,
         CancellationToken token)
     {
+        var openStart = LabTiming.WorkerStamp(profileWorker);
         await using var connection = await database.OpenConnectionAsync(token);
-        await using var tx = await connection.BeginTransactionAsync(token);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
         await Execute(connection, tx, "SET LOCAL synchronous_commit = 'on'", token);
+        var stateStart = LabTiming.WorkerStamp(profileWorker);
         long last;
         string head;
         await using (var state = Command(connection, tx, """
-            SELECT s.enrollment,s.last_sequence,s.head,(SELECT created FROM sentinelx_lab.broker_binding WHERE singleton)
-            FROM sentinelx_lab.stream_state s WHERE s.singleton FOR UPDATE OF s
+            SELECT enrollment,last_sequence,head FROM sentinelx_lab.stream_state WHERE singleton FOR UPDATE
             """))
         await using (var reader = await state.ExecuteReaderAsync(token))
         {
             if (!await reader.ReadAsync(token) || reader.GetString(0) != enrollment)
                 throw new InvalidDataException("Worker stream enrollment changed.");
-            if (trackBrokerTrims && (reader.IsDBNull(3) || reader.GetString(3) != generation))
-                throw new InvalidDataException("The worker broker generation no longer matches the durable binding.");
             last = reader.GetInt64(1);
             head = reader.GetString(2);
         }
+        var bindingStart = LabTiming.WorkerStamp(profileWorker);
+        // Resume holds the same state-row lock. A separate Read Committed statement
+        // observes a binding committed while this worker was waiting for the lock.
+        if (trackBrokerTrims && (string?)await Scalar(connection, tx,
+                "SELECT created FROM sentinelx_lab.broker_binding WHERE singleton", token) != generation)
+            throw new InvalidDataException("The worker broker generation no longer matches the durable binding.");
 
+        var writeStart = LabTiming.WorkerStamp(profileWorker);
+        long insertTicks = 0;
+        long finalBatchTicks = 0;
         var initial = last;
         ChannelPosition? lastChannel = null;
         var results = new List<string>(batch.Count);
@@ -229,13 +252,18 @@ internal sealed partial class PostgresEventStore : IAsyncDisposable
             if (pending.Count == 0)
                 return;
             var started = LabTiming.Start();
+            var insertStart = LabTiming.WorkerStamp(profileWorker);
             await InsertEvents(connection, tx, generation, pending, token);
+            insertTicks += LabTiming.WorkerStamp(profileWorker) - insertStart;
             LabTiming.Record("postgres_insert", pending[^1].Event.Sequence, LabTiming.Milliseconds(started));
             pending.Clear();
         }
 
         foreach (var (brokerSeq, item, digest) in batch)
         {
+            // Keep the last group available to send with the checkpoint update.
+            if (pending.Count == insertRows)
+                await FlushEvents();
             if (item is null)
             {
                 results.Add(await Quarantine(connection, tx, generation, brokerSeq, null, digest, "invalid-envelope", token));
@@ -275,16 +303,25 @@ internal sealed partial class PostgresEventStore : IAsyncDisposable
             head = item.Head;
             lastChannel = item.Channel;
             results.Add("registered");
-            if (pending.Count == insertRows)
-                await FlushEvents();
         }
-        await FlushEvents();
-        if (last > initial)
-            await Execute(connection, tx, "UPDATE sentinelx_lab.stream_state SET last_sequence=@seq,head=@head WHERE singleton=true" +
+        if (pending.Count > 0)
+        {
+            var started = LabTiming.Start();
+            var finalStart = LabTiming.WorkerStamp(profileWorker);
+            await InsertEventsAndAdvanceHead(connection, tx, generation, pending, last, head, token);
+            finalBatchTicks = LabTiming.WorkerStamp(profileWorker) - finalStart;
+            LabTiming.Record("postgres_registration_final_batch", last, LabTiming.Milliseconds(started));
+        }
+        else if (last > initial)
+            await Execute(connection, tx, AdvanceRegistrationHead +
                 (notifyLive ? $"; NOTIFY {RegistrationChannel}" : ""),
                 token, ("seq", last), ("head", head));
+        var commitStart = LabTiming.WorkerStamp(profileWorker);
         await tx.CommitAsync(token);
-        return results;
+        var commitReturnedUs = LabTiming.CaptureCommitReturn(profileWorker);
+        var timing = new RegistrationTiming(stateStart - openStart, bindingStart - stateStart, writeStart - bindingStart,
+            commitStart - writeStart, insertTicks, finalBatchTicks, LabTiming.WorkerStamp(profileWorker) - commitStart);
+        return (results, commitReturnedUs, timing);
     }
 
     private async Task<string> RegisterRepeated(NpgsqlConnection connection, NpgsqlTransaction tx, string generation,
@@ -307,24 +344,40 @@ internal sealed partial class PostgresEventStore : IAsyncDisposable
     private static async Task InsertEvents(NpgsqlConnection connection, NpgsqlTransaction tx, string generation,
         IReadOnlyList<(long BrokerSequence, EventInput Event)> pending, CancellationToken token)
     {
-        await using var command = Command(connection, tx, """
-            INSERT INTO sentinelx_lab.events (seq,broker_generation,broker_seq,event_id,digest,record_head,body,
-                replay_actor,replay_time,is_source_health)
-            SELECT seq,@generation,broker,id,digest,head,body,actor,event_time,is_health
-            FROM unnest(@seqs::bigint[],@brokers::bigint[],@ids::text[],@digests::text[],@heads::text[],@bodies::bytea[],
-                        @actors::text[],@times::text[],@health::boolean[])
-                input(seq,broker,id,digest,head,body,actor,event_time,is_health)
-            ORDER BY seq;
-            """, ("generation", generation), ("seqs", pending.Select(item => item.Event.Sequence).ToArray()),
+        await using var command = Command(connection, tx, InsertRegistrationEvents);
+        BindRegistrationEvents(command.Parameters, generation, pending);
+        if (await command.ExecuteNonQueryAsync(token) != pending.Count)
+            throw new InvalidDataException("PostgreSQL did not insert the verified registration group.");
+    }
+
+    private async Task InsertEventsAndAdvanceHead(NpgsqlConnection connection, NpgsqlTransaction tx, string generation,
+        IReadOnlyList<(long BrokerSequence, EventInput Event)> pending, long last, string head, CancellationToken token)
+    {
+        await using var batch = new NpgsqlBatch(connection, tx) { Timeout = connection.CommandTimeout };
+        var insert = new NpgsqlBatchCommand(InsertRegistrationEvents);
+        BindRegistrationEvents(insert.Parameters, generation, pending);
+        batch.BatchCommands.Add(insert);
+        var advance = new NpgsqlBatchCommand(AdvanceRegistrationHead);
+        BindParameters(advance.Parameters, [("seq", last), ("head", head)]);
+        batch.BatchCommands.Add(advance);
+        if (notifyLive)
+            batch.BatchCommands.Add(new NpgsqlBatchCommand($"NOTIFY {RegistrationChannel}"));
+        await batch.ExecuteNonQueryAsync(token);
+        if (insert.RecordsAffected != pending.Count || advance.RecordsAffected != 1)
+            throw new InvalidDataException("PostgreSQL did not persist the verified registration group and head.");
+    }
+
+    private static void BindRegistrationEvents(NpgsqlParameterCollection parameters, string generation,
+        IReadOnlyList<(long BrokerSequence, EventInput Event)> pending)
+    {
+        BindParameters(parameters, [("generation", generation), ("seqs", pending.Select(item => item.Event.Sequence).ToArray()),
             ("brokers", pending.Select(item => item.BrokerSequence).ToArray()), ("ids", pending.Select(item => item.Event.Id).ToArray()),
             ("digests", pending.Select(item => item.Event.Digest).ToArray()), ("heads", pending.Select(item => item.Event.Head).ToArray()),
             ("actors", pending.Select(item => item.Event.ReplayActor).ToArray()),
             ("times", pending.Select(item => item.Event.ReplayActor is null ? null : item.Event.EventTime).ToArray()),
-            ("health", pending.Select(item => item.Event.IsSourceHealth).ToArray()));
-        command.Parameters.AddWithValue("bodies", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea,
+            ("health", pending.Select(item => item.Event.IsSourceHealth).ToArray())]);
+        parameters.AddWithValue("bodies", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea,
             pending.Select(item => item.Event.Bytes).ToArray());
-        if (await command.ExecuteNonQueryAsync(token) != pending.Count)
-            throw new InvalidDataException("PostgreSQL did not insert the verified registration group.");
     }
 
     internal async Task<GraphSnapshot> ReadGraph(string agent, long? asOf, CancellationToken token)
@@ -477,14 +530,19 @@ internal sealed partial class PostgresEventStore : IAsyncDisposable
         params (string Key, object Value)[] parameters)
     {
         var cmd = new NpgsqlCommand(sql, connection, tx);
+        BindParameters(cmd.Parameters, parameters);
+        return cmd;
+    }
+
+    private static void BindParameters(NpgsqlParameterCollection target, (string Key, object Value)[] parameters)
+    {
         foreach (var (key, value) in parameters)
         {
             if (value is DBNull)
-                cmd.Parameters.Add(key, NpgsqlTypes.NpgsqlDbType.Text).Value = value;
+                target.Add(key, NpgsqlTypes.NpgsqlDbType.Text).Value = value;
             else
-                cmd.Parameters.AddWithValue(key, value);
+                target.AddWithValue(key, value);
         }
-        return cmd;
     }
 
     private static async Task<int> Execute(NpgsqlConnection connection, NpgsqlTransaction tx, string sql,

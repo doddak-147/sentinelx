@@ -8,7 +8,7 @@ namespace SentinelX.LabReceiver;
 
 internal static class LabFleet
 {
-    internal sealed record Entry(string Settings, string WorkerDsn, string? LiveRule = null);
+    internal sealed record Entry(string Settings, string WorkerDsn, string? LiveRule = null, bool WindowEngine = false);
     internal sealed record Member(Entry Files, LabSettings Settings);
 
     internal static async Task<List<Member>> Load(string path)
@@ -35,6 +35,8 @@ internal static class LabFleet
             var settings = await LabSettings.Load(entry.Settings);
             if (settings.RestoreGate is not null)
                 throw new InvalidDataException("A recovered receipt listener must start independently of a fleet.");
+            if (entry.WindowEngine && (settings.DataClass != "synthetic" || string.IsNullOrWhiteSpace(entry.LiveRule)))
+                throw new InvalidDataException("An explicit window engine requires a synthetic enrollment and a live rule pack.");
             if (settings.Port == 0 || settings.CommitStatusDsn is null || !settings.JetStreamOrderedIngress ||
                 !agents.Add(settings.AgentId) || !streams.Add(settings.StreamId) || !ports.Add(settings.Port) ||
                 !fingerprints.Add(settings.ClientFingerprint))
@@ -84,7 +86,8 @@ internal static class LabFleet
             Supervise("worker", () => IngestWorker.Run(settings, files.WorkerDsn, WorkerFault.None, token))
         };
         if (files.LiveRule is { } rule)
-            tasks.Add(Supervise("live", () => LiveCommand.Run(files.Settings, files.WorkerDsn, rule, false, token, settings)));
+            tasks.Add(Supervise("live", () => LiveCommand.Run(files.Settings, files.WorkerDsn, rule, false, token,
+                settings, files.WindowEngine)));
         await Task.WhenAll(tasks);
 
         async Task Supervise(string component, Func<Task> run)

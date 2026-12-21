@@ -1,4 +1,4 @@
-"""One replay across PubAck loss, two process restarts and partial consumer acknowledgment."""
+"""Verify receipt replay after PubAck loss, worker interruption and consumer replacement."""
 import argparse
 import asyncio
 from hashlib import sha256
@@ -34,7 +34,8 @@ async def replace_consumer(port, stream):
 def scenario(dotnet, agent, server, nats, root, dsn, sql):
     state = json.loads(run([dotnet, agent, "init", root / "identity.db"]).stdout)
     ca, server_identity, _, client, _, _ = certificates(root, state["agent_id"])
-    *events, ninth = synthetic_records(state, 9)
+    records = list(synthetic_records(state, 13))
+    events, ninth = records[:8], records[8]
     epoch = uuid4().hex
     broker_port = free_port()
     broker_file = root / "broker.conf"
@@ -60,12 +61,13 @@ def scenario(dotnet, agent, server, nats, root, dsn, sql):
         return int(sql("SELECT last_sequence FROM sentinelx_lab.stream_state;"))
 
     with process(broker, root / "before-broker.log", "Server is ready"):
-        with receiver(server_command, root, settings, arguments=("--lose-puback", "2")) as endpoint:
+        with receiver(server_command, root, settings, lab_timings=True, arguments=("--lose-puback", "2")) as endpoint:
             with process(worker, root / "bootstrap-worker.log", "worker-ready"):
                 pass
             generation = sql("SELECT created FROM sentinelx_lab.broker_binding;")
             assert generation and generation != "NULL"
-            assert post(endpoint, ca, client, events)[0] == 503
+            code, headers, payload = post(endpoint, ca, client, events)
+            assert code == 503 and headers["X-SentinelX-Lab-Failure"] == "broker-puback-unconfirmed" and not payload
             wait_until(lambda: broker_at() == 4, "four original broker records stored despite lost reply")
             assert committed() == 0 and broker_at(consumer=True) == 0
 
@@ -114,8 +116,38 @@ def scenario(dotnet, agent, server, nats, root, dsn, sql):
                 wait_until(lambda: broker_at(consumer=True) == 9, "replacement consumer acknowledged only after replay")
             assert sql("SELECT count(*) FROM sentinelx_lab.events;") == "9"
             assert sql("SELECT head FROM sentinelx_lab.stream_state;") == json.loads(ninth)["record_hash"]
+        settings.update(jetStreamPrefetch=True, postgresRegistrationBatch=1)
+        with receiver(server_command, root, settings) as endpoint:
+            assert post(endpoint, ca, client, records[9:11])[0] == 200
+            with process([*worker, "--pause-after-prefetch"], root / "prefetch-interruption.log",
+                         "SX_BUFFERED_BEFORE_REGISTRATION") as job:
+                assert committed() == 10 and broker_at(consumer=True) == 10
+                job.kill()
+            assert committed() == 10 and broker_at(consumer=True) == 10
+            with process(worker, root / "prefetch-restart.log", "worker-ready"):
+                wait_until(lambda: committed() == 11 and broker_at(consumer=True) == 11,
+                           "uncommitted buffered record replayed after worker interruption")
+
+            assert post(endpoint, ca, client, records[11:13])[0] == 200
+            buffered = root / "prefetch-consumer-replacement.log"
+            with process([*worker, "--pause-after-prefetch"], buffered, "SX_BUFFERED_BEFORE_REGISTRATION") as job:
+                assert committed() == 12 and broker_at(consumer=True) == 12
+                asyncio.run(replace_consumer(broker_port, stream))
+                assert job.wait(timeout=9) == 1, buffered.read_text(errors="replace")
+                assert "Worker operation failed (InvalidOperationException)" in buffered.read_text(errors="replace")
+                assert committed() == 12 and broker_at(consumer=True) == 0
+            with process(worker, root / "prefetch-replacement-restart.log", "worker-ready"):
+                wait_until(lambda: committed() == 13 and broker_at(consumer=True) == 13,
+                           "replacement consumer replayed the durable prefix and buffered record")
+            assert sql("SELECT encode(body,'hex') FROM sentinelx_lab.events ORDER BY seq;").splitlines() == [
+                event.hex() for event in records]
+            assert sql("SELECT count(*),count(DISTINCT event_id),count(*) FILTER (WHERE seq<>broker_seq)"
+                       " FROM sentinelx_lab.events;") == "13|13|0"
+            assert sql("SELECT count(*) FROM sentinelx_lab.quarantine;") == "0"
+            assert sql("SELECT head FROM sentinelx_lab.stream_state;") == json.loads(records[-1])["record_hash"]
     print("receipt_restart=stored_4_commit_0_ack_0_restart_429_partial_ack_1_final_8_exact_bodies_head_and_consumer_floor")
     print("consumer_replacement=committed_9_old_ack_refused_new_floor_0_then_verified_replay_to_9")
+    print("prefetch_recovery=kill_at_10_replay_11_replace_at_12_fence_buffer_then_exact_replay_to_13")
 
 
 def main():

@@ -12,6 +12,7 @@ from uuid import uuid4
 import nats as nats_client
 from nats.js.errors import NotFoundError
 
+from check_backpressure import post
 from check_jetstream_ingest import free_port, inspect_jetstream, postgres, process, run, wait_until
 from check_lab_transport import ROOT, certificates, receiver, request, request_payload
 
@@ -125,7 +126,8 @@ def scenario(dotnet, agent, server, nats, root, dsn, sql):
                 assert trim("--apply")["purged"] == 0 and broker() == 1
                 assert sql("SELECT count(*) FROM sentinelx_lab.events;") == "5"
     assert pending() == [fifth]
-    with receiver([str(dotnet), str(server)], root, enrollment, arguments=("--delay-puback", "6", "2500")) as endpoint:
+    with receiver([str(dotnet), str(server)], root, enrollment, lab_timings=True,
+                  arguments=("--delay-puback", "6", "2500")) as endpoint:
         assert agent_send(endpoint, "--commits-only") == {"submitted": 1, "confirmed": 1, "duplicate": 1}
         assert pending() == []
         with process([nats, "-c", config], root / "nats-returned.log", "Server is ready") as restored:
@@ -133,12 +135,13 @@ def scenario(dotnet, agent, server, nats, root, dsn, sql):
             sixth, = pending()
             assert (json.loads(sixth)["agent_seq"], json.loads(sixth)["previous_hash"]) == ("6", head)
             with ThreadPoolExecutor(max_workers=1) as executor:
-                sent = executor.submit(request, endpoint, ca, client, [sixth])
+                sent = executor.submit(post, endpoint, ca, client, [sixth])
                 wait_until(lambda: "SX_PUBACK_DELAY 6" in (root / "receiver.log").read_text(encoding="utf-8"),
                            "sixth event persisted while confirmation was still pending")
                 assert broker() == 2
                 asyncio.run(replace_stream(port, stream))
-                assert sent.result(timeout=6)[0] == 503
+                status, headers, _ = sent.result(timeout=6)
+                assert status == 503 and headers["X-SentinelX-Lab-Failure"] == "broker-generation"
             for _ in range(2):
                 assert request(endpoint, ca, client, [sixth])[0] == 503
                 assert broker() == 0
@@ -166,7 +169,8 @@ def scenario(dotnet, agent, server, nats, root, dsn, sql):
             receipt_keys = [{"event_id": json.loads(fifth)["event_id"], "sha256": sha256(fifth).hexdigest()}]
             status, body = check_receipts(endpoint, client, receipt_keys)
             assert status == 200 and json.loads(body)["receipts"][0]["status"] == "committed-duplicate"
-            assert request(endpoint, ca, client, [sixth])[0] == 503
+            status, headers, _ = post(endpoint, ca, client, [sixth])
+            assert status == 503 and "X-SentinelX-Lab-Failure" not in headers
             try:
                 broker()
             except NotFoundError:

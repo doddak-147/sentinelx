@@ -138,6 +138,7 @@ def submit_payload(conn, route, media_type, body, *, sample=None, retry_headers=
                 retry_headers["backpressure"] = result.getheader("X-SentinelX-Backpressure", "")
                 retry_headers["commit_through"] = result.getheader("X-SentinelX-Commit-Through", "")
                 retry_headers["next_sequence"] = result.getheader("X-SentinelX-Next-Sequence", "")
+                retry_headers["lab_failure"] = result.getheader("X-SentinelX-Lab-Failure", "")
             if sample is not None:
                 sample["http_request"] = (time.perf_counter() - began) * 1000
                 for field in result.getheader("Server-Timing", "").split(","):

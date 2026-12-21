@@ -100,7 +100,7 @@ def postgres(bin_path, root, *, max_connections=12, track_wal_io=False):
         yield dsn, psql
 
 
-async def inspect_jetstream(port, stream, *, consumer=False, publish=None):
+async def inspect_jetstream(port, stream, *, consumer=False, publish=None, expected_max_ack_pending=None):
     client = await nats.connect(f"nats://127.0.0.1:{port}", connect_timeout=2, allow_reconnect=False)
     try:
         js = client.jetstream()
@@ -110,6 +110,8 @@ async def inspect_jetstream(port, stream, *, consumer=False, publish=None):
         if consumer:
             consumers = await js.consumers_info(stream)
             assert len(consumers) == 1
+            if expected_max_ack_pending is not None:
+                assert consumers[0].config.max_ack_pending == expected_max_ack_pending
             return consumers[0].ack_floor.stream_seq
         return (await js.stream_info(stream)).state.messages
     finally:
@@ -156,6 +158,7 @@ def scenario(args, root, dsn_path, sql):
         "database": None, "rootCertificate": root_ca, "serverCertificate": server[0], "serverKey": server[1],
         "clientFingerprint": client[2], "workspaceId": state["workspace_id"], "agentId": state["agent_id"],
         "streamId": state["stream_id"], "genesisHead": state["genesis_head"], "jetStreamPort": broker_port,
+        "postgresInsertRows": 4,
     }
     stream = "SX_LAB_" + state["stream_id"].replace("-", "")
     subject = f'sx.lab.v1.events.{state["workspace_id"]}.{state["stream_id"]}'

@@ -9,7 +9,7 @@ namespace SentinelX.LabReceiver;
 internal static class LiveCommand
 {
     internal static async Task<int> Run(string settingsPath, string dsn, string rulePath, bool once,
-        CancellationToken stopping = default, LabSettings? enrollment = null)
+        CancellationToken stopping = default, LabSettings? enrollment = null, bool windowEngine = false)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         ConsoleCancelEventHandler interrupt = (_, args) =>
@@ -26,7 +26,7 @@ internal static class LiveCommand
             if (settings.JetStreamPort == 0)
                 throw new InvalidDataException("Live analysis requires a JetStream enrollment.");
             var pack = await RulePack.Read(rulePath, stop.Token, settings.TrustedRuleKey);
-            var rule = SelectRule(settings, pack);
+            var rule = windowEngine ? null : SelectRule(settings, pack);
             await using var store = new PostgresEventStore(dsn, settings);
             if (rule is null)
                 await store.InitializeWindows(pack.Hash, stop.Token);
@@ -57,13 +57,13 @@ internal static class LiveCommand
                 settings.Telemetry?.Analysis(System.Diagnostics.Stopwatch.GetElapsedTime(start), progress);
                 if (settings.Telemetry is not null && progress.RetainedWindowRows is { } rows)
                     Console.WriteLine(FormattableString.Invariant(
-                        $"SX_FLEET_WINDOW {settings.StreamId} {DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()} {rows} {string.Join(',', progress.FindingAnchors!)}"));
+                        $"SX_FLEET_WINDOW {settings.StreamId} {progress.CommitReturnedUs} {LabTiming.UtcMicroseconds()} {rows} {string.Join(',', progress.FindingAnchors!)}"));
                 if (progress.Processed > 0)
                 {
                     LabTiming.Record(rule is null ? "window_analysis_commit" : "r09_analysis_commit",
                         progress.Checkpoint, LabTiming.Milliseconds(start));
                     LabTiming.RecordRange("ANALYZED", progress.Checkpoint - progress.Processed + 1, progress.Checkpoint,
-                        settings.Telemetry is null ? null : settings.StreamId);
+                        progress.CommitReturnedUs, settings.Telemetry is null ? null : settings.StreamId);
                 }
                 if (once || (settings.Telemetry is null && (progress.Processed > 0 || progress.Findings > 0 || progress.ReviewItems > 0)))
                     Console.WriteLine(JsonSerializer.Serialize(progress, AnalysisCommand.Output));

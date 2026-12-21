@@ -9,6 +9,9 @@ using SentinelX.LabTransport;
 
 namespace SentinelX.LabReceiver;
 
+internal readonly record struct ResumeApproval(string? Epoch, string? Generation, string? LedgerSha256);
+internal sealed class ResumeApprovalChangedException : Exception;
+
 internal static class RestoreResume
 {
     internal static async Task<int> Run(string restoredPath, string nextPath, string proofPath, bool apply)
@@ -56,7 +59,7 @@ internal static class RestoreResume
                 if (target.State.Messages != 0 || target.State.LastSeq != 0)
                     throw new InvalidDataException("The resume epoch requires a fresh empty stream.");
                 result = await store.ResumeBroker(anchor, previous, target.Created.ToString("O", CultureInfo.InvariantCulture),
-                    epoch, proof, token);
+                    epoch, proof, trust.LedgerSha256, token);
             }
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -77,7 +80,7 @@ internal static class RestoreResume
 internal sealed partial class PostgresEventStore
 {
     internal async Task<string> ResumeBroker(RecoveryAnchor anchor, string previous, string target, string epoch,
-        RecoverySpoolProof proof, CancellationToken token)
+        RecoverySpoolProof proof, string ledgerSha256, CancellationToken token)
     {
         await using var connection = await database.OpenConnectionAsync(token);
         await using var tx = await connection.BeginTransactionAsync(token);
@@ -94,8 +97,9 @@ internal sealed partial class PostgresEventStore
             CREATE TABLE IF NOT EXISTS sentinelx_lab.broker_resume (
                 checkpoint bigint PRIMARY KEY, checkpoint_head text NOT NULL, from_created text NOT NULL,
                 to_created text UNIQUE NOT NULL, epoch text UNIQUE NOT NULL, captured_through bigint NOT NULL,
-                captured_head text NOT NULL, applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
-            )
+                captured_head text NOT NULL, ledger_sha256 text, applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+            );
+            ALTER TABLE sentinelx_lab.broker_resume ADD COLUMN IF NOT EXISTS ledger_sha256 text;
             """, token);
         var identical = await Scalar(connection, tx, """
             SELECT to_created=@target AND epoch=@epoch AND checkpoint_head=@head
@@ -104,16 +108,53 @@ internal sealed partial class PostgresEventStore
             """, token, ("target", target), ("epoch", epoch), ("head", anchor.Head), ("seq", anchor.Sequence),
             ("captured", proof.CapturedThrough), ("captured_head", proof.CapturedHead));
         if (identical is true && bound == target)
+        {
+            await Execute(connection, tx, """
+                UPDATE sentinelx_lab.broker_resume SET ledger_sha256=@ledger
+                WHERE checkpoint=@seq AND ledger_sha256 IS NULL
+                """, token, ("seq", anchor.Sequence), ("ledger", ledgerSha256));
+            var approved = (string?)await Scalar(connection, tx,
+                "SELECT ledger_sha256 FROM sentinelx_lab.broker_resume WHERE checkpoint=@seq", token, ("seq", anchor.Sequence));
+            if (approved != ledgerSha256)
+                throw new InvalidDataException("This broker transition has a different approved revocation snapshot.");
+            await tx.CommitAsync(token);
             return "already-applied";
+        }
         if (identical is not null || bound != previous || target == previous)
             throw new InvalidDataException("The recovery checkpoint already has a different broker transition.");
         await Execute(connection, tx, """
-            INSERT INTO sentinelx_lab.broker_resume(checkpoint,checkpoint_head,from_created,to_created,epoch,captured_through,captured_head)
-            VALUES (@seq,@head,@previous,@target,@epoch,@captured,@captured_head);
+            INSERT INTO sentinelx_lab.broker_resume(checkpoint,checkpoint_head,from_created,to_created,epoch,
+                captured_through,captured_head,ledger_sha256)
+            VALUES (@seq,@head,@previous,@target,@epoch,@captured,@captured_head,@ledger);
             UPDATE sentinelx_lab.broker_binding SET created=@target WHERE singleton;
             """, token, ("seq", anchor.Sequence), ("head", anchor.Head), ("previous", previous), ("target", target),
-            ("epoch", epoch), ("captured", proof.CapturedThrough), ("captured_head", proof.CapturedHead));
+            ("epoch", epoch), ("captured", proof.CapturedThrough), ("captured_head", proof.CapturedHead),
+            ("ledger", ledgerSha256));
         await tx.CommitAsync(token);
         return "applied";
+    }
+
+    internal async Task<ResumeApproval> ReadActiveResumeApproval(CancellationToken token)
+    {
+        await using var connection = await database.OpenConnectionAsync(token);
+        await using var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
+        await Execute(connection, tx, "SET TRANSACTION READ ONLY", token);
+        if (await Scalar(connection, tx, "SELECT to_regclass('sentinelx_lab.broker_resume') IS NOT NULL", token) is not true)
+            return default;
+        return await ReadResumeApproval(connection, tx, token);
+    }
+
+    private async Task<ResumeApproval> ReadResumeApproval(NpgsqlConnection connection, NpgsqlTransaction tx, CancellationToken token)
+    {
+        await using var query = Command(connection, tx, """
+            SELECT r.epoch,b.created,to_jsonb(r)->>'ledger_sha256'
+            FROM sentinelx_lab.broker_resume r
+            JOIN sentinelx_lab.broker_binding b ON b.singleton AND b.created=r.to_created
+            JOIN sentinelx_lab.stream_state s ON s.singleton AND s.enrollment=@enrollment
+            """, ("enrollment", enrollment));
+        await using var row = await query.ExecuteReaderAsync(token);
+        return await row.ReadAsync(token)
+            ? new ResumeApproval(row.GetString(0), row.GetString(1), row.IsDBNull(2) ? null : row.GetString(2))
+            : default;
     }
 }

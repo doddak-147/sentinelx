@@ -49,9 +49,11 @@ internal sealed partial class PostgresEventStore
 
     internal async Task<LiveProgress> AnalyzeWindows(string agent, RulePack pack, CancellationToken token)
     {
+        var sessionStart = LabTiming.WorkerStamp(profileWorker);
         await using var conn = await database.OpenConnectionAsync(token);
         await using var tx = await conn.BeginTransactionAsync(token);
         await Execute(conn, tx, "SET LOCAL synchronous_commit = 'on'", token);
+        var stateStart = LabTiming.WorkerStamp(profileWorker);
         long checkpoint, high, sealedThrough, droppedThrough;
         DateTime? lastInput;
         await using (var query = Command(conn, tx, """
@@ -69,6 +71,7 @@ internal sealed partial class PostgresEventStore
             lastInput = row.IsDBNull(4) ? null : row.GetDateTime(4);
         }
 
+        var readStart = LabTiming.WorkerStamp(profileWorker);
         var nextSeal = sealedThrough;
         var original = checkpoint;
         var accepted = new List<(long Tick, long Seq)>();
@@ -112,6 +115,7 @@ internal sealed partial class PostgresEventStore
             nextSeal = high;
         }
 
+        var contextStart = LabTiming.WorkerStamp(profileWorker);
         if (accepted.Count > 0)
             await Execute(conn, tx, """
                 INSERT INTO sentinelx_lab.window_context(pack,tick,seq)
@@ -121,6 +125,8 @@ internal sealed partial class PostgresEventStore
 
         var lookback = Math.Max(pack.Rules.Max(rule => rule.Window), AncestorLookback);
         string? outcomes = null;
+        var evaluationTiming = profileWorker ? new WindowEvaluationTiming() : null;
+        long windowRead = 0, serialize = 0;
         if (nextSeal > sealedThrough)
         {
             var firstTick = await Scalar(conn, tx, """
@@ -129,11 +135,15 @@ internal sealed partial class PostgresEventStore
             if (firstTick.HasValue || droppedThrough > sealedThrough)
             {
                 var start = Math.Max(0, (firstTick ?? sealedThrough + 1) - lookback);
+                var windowStart = LabTiming.WorkerStamp(profileWorker);
                 var input = droppedThrough > sealedThrough || droppedThrough >= start ? null :
                     await ReadWindow(conn, tx, pack.Hash, start, nextSeal, checkpoint, token);
+                windowRead = LabTiming.WorkerStamp(profileWorker) - windowStart;
                 if (input is not null)
                 {
-                    var (alerts, status) = DetectionReplay.EvaluateWindow(input, agent, pack, dataClass, sealedThrough, AncestorLookback);
+                    var (alerts, status) = DetectionReplay.EvaluateWindow(input, agent, pack, dataClass, sealedThrough,
+                        AncestorLookback, evaluationTiming);
+                    var serializeStart = LabTiming.WorkerStamp(profileWorker);
                     if (status.All(rule => rule.Status != "budget-exceeded"))
                     {
                         outcomes = JsonSerializer.Serialize(status, AnalysisCommand.Output);
@@ -144,6 +154,7 @@ internal sealed partial class PostgresEventStore
                                 JsonSerializer.Serialize(alert, AnalysisCommand.Output)));
                         }
                     }
+                    serialize = LabTiming.WorkerStamp(profileWorker) - serializeStart;
                 }
                 if (outcomes is null)
                 {
@@ -156,45 +167,72 @@ internal sealed partial class PostgresEventStore
             }
         }
 
-        if (outputs.Count > 0)
-            await Execute(conn, tx, """
-                INSERT INTO sentinelx_lab.window_output(pack,kind,seq,identity,body)
-                SELECT @pack,kind,seq,identity,body::jsonb
-                FROM unnest(@kinds::text[],@seqs::bigint[],@ids::text[],@bodies::text[])
-                    WITH ORDINALITY AS input(kind,seq,identity,body,position)
-                ORDER BY position
-                """, token, ("pack", pack.Hash), ("kinds", outputs.Select(item => item.Kind).ToArray()),
-                ("seqs", outputs.Select(item => item.Sequence).ToArray()), ("ids", outputs.Select(item => item.Identity).ToArray()),
-                ("bodies", outputs.Select(item => item.Body).ToArray()));
+        var persistStart = LabTiming.WorkerStamp(profileWorker);
+        // Send ordered statements together. The capacity check sees the preceding
+        // time-based trim, and the checkpoint receives the evicted event ticks.
+        await using (var batch = new NpgsqlBatch(conn, tx) { Timeout = conn.CommandTimeout })
+        {
+            if (outputs.Count > 0)
+                Queue("""
+                    INSERT INTO sentinelx_lab.window_output(pack,kind,seq,identity,body)
+                    SELECT @pack,kind,seq,identity,body::jsonb
+                    FROM unnest(@kinds::text[],@seqs::bigint[],@ids::text[],@bodies::text[])
+                        WITH ORDINALITY AS input(kind,seq,identity,body,position)
+                    ORDER BY position
+                    """, ("pack", pack.Hash), ("kinds", outputs.Select(item => item.Kind).ToArray()),
+                    ("seqs", outputs.Select(item => item.Sequence).ToArray()), ("ids", outputs.Select(item => item.Identity).ToArray()),
+                    ("bodies", outputs.Select(item => item.Body).ToArray()));
+            if (nextSeal > sealedThrough)
+                Queue("DELETE FROM sentinelx_lab.window_context WHERE pack=@pack AND tick<@first",
+                    ("pack", pack.Hash), ("first", nextSeal - lookback + 1));
 
-        if (nextSeal > sealedThrough)
-            await Execute(conn, tx, "DELETE FROM sentinelx_lab.window_context WHERE pack=@pack AND tick<@first",
-                token, ("pack", pack.Hash), ("first", nextSeal - lookback + 1));
-        var removed = await Scalar(conn, tx, """
-            WITH overflow AS (
-                SELECT tick,seq FROM sentinelx_lab.window_context WHERE pack=@pack
-                ORDER BY tick DESC,seq DESC OFFSET @limit
-            ), removed AS (
-                DELETE FROM sentinelx_lab.window_context AS c USING overflow AS x
-                WHERE c.pack=@pack AND c.tick=x.tick AND c.seq=x.seq RETURNING c.tick
-            ) SELECT max(tick) FROM removed
-            """, token, ("pack", pack.Hash), ("limit", WindowRecordLimit)) as long?;
-        droppedThrough = Math.Max(droppedThrough, removed ?? -1);
+            Queue("""
+                WITH overflow AS (
+                    SELECT tick,seq FROM sentinelx_lab.window_context WHERE pack=@pack
+                    ORDER BY tick DESC,seq DESC OFFSET @limit
+                ), removed AS (
+                    DELETE FROM sentinelx_lab.window_context AS c USING overflow AS x
+                    WHERE c.pack=@pack AND c.tick=x.tick AND c.seq=x.seq RETURNING c.tick
+                )
+                UPDATE sentinelx_lab.window_state
+                SET checkpoint=@seq,high_tick=@high,sealed_tick=@sealed,
+                    dropped_tick=greatest(@dropped,coalesce((SELECT max(tick) FROM removed),-1)),
+                    last_input=@last,outcomes=coalesce(@outcomes::jsonb,outcomes)
+                WHERE pack=@pack
+                """, ("pack", pack.Hash), ("seq", checkpoint), ("high", high), ("sealed", nextSeal),
+                ("dropped", droppedThrough), ("last", lastInput!.Value), ("outcomes", (object?)outcomes ?? DBNull.Value),
+                ("limit", WindowRecordLimit));
+            await batch.ExecuteNonQueryAsync(token);
 
-        await Execute(conn, tx, """
-            UPDATE sentinelx_lab.window_state SET checkpoint=@seq,high_tick=@high,
-                sealed_tick=@sealed,dropped_tick=@dropped,last_input=@last,outcomes=coalesce(@outcomes::jsonb,outcomes)
-            WHERE pack=@pack
-            """, token, ("pack", pack.Hash), ("seq", checkpoint), ("high", high), ("sealed", nextSeal),
-            ("dropped", droppedThrough), ("last", lastInput!.Value), ("outcomes", (object?)outcomes ?? DBNull.Value));
+            void Queue(string sql, params (string, object)[] parameters)
+            {
+                var command = new NpgsqlBatchCommand(sql);
+                BindParameters(command.Parameters, parameters);
+                batch.BatchCommands.Add(command);
+            }
+        }
         var retained = LabTiming.RangesEnabled
             ? (long?)await Scalar(conn, tx, "SELECT count(*) FROM sentinelx_lab.window_context WHERE pack=@pack",
                 token, ("pack", pack.Hash)) : null;
+        var commitStart = LabTiming.WorkerStamp(profileWorker);
         await tx.CommitAsync(token);
+        var commitReturnedUs = LabTiming.CaptureCommitReturn();
+        var commitEnded = LabTiming.WorkerStamp(profileWorker);
         var findings = outputs.Count(item => item.Kind == "finding");
         var processed = checked((int)(checkpoint - original));
+        if (evaluationTiming is not null)
+        {
+            var context = persistStart - contextStart - windowRead - evaluationTiming.Graph - evaluationTiming.Prepare
+                - evaluationTiming.Rules - serialize;
+            LabTiming.RecordWorker(streamId, "window", processed, null, ("db_session", stateStart - sessionStart),
+                ("db_state_lock", readStart - stateStart), ("load_new", contextStart - readStart), ("prepare_context", context),
+                ("window_read", windowRead), ("graph", evaluationTiming.Graph), ("prepare_events", evaluationTiming.Prepare),
+                ("rules", evaluationTiming.Rules), ("serialize", serialize),
+                ("persist_output_and_state", commitStart - persistStart), ("commit", commitEnded - commitStart));
+        }
         return new LiveProgress(checkpoint, processed, findings, outputs.Count - findings)
         {
+            CommitReturnedUs = commitReturnedUs,
             FindingAnchors = retained.HasValue ? outputs.Where(item => item.Kind == "finding").Select(item => item.Sequence).ToArray() : null,
             RetainedWindowRows = retained
         };
